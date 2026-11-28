@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
@@ -120,6 +121,7 @@ public sealed class MainWindow : Window
             _ = StartupUpdateCheckAsync();
             _ = StartupSubscriptionCheckAsync();
             _ = StartupAutoConnectAsync();
+            _ = CleanupOldBackupAsync();
         };
         Closing += (_, e) =>
         {
@@ -322,7 +324,8 @@ public sealed class MainWindow : Window
                 ShowFromTray,
                 ExitApplication,
                 StartCoreFromTrayAsync,
-                StopCoreFromTrayAsync);
+                StopCoreFromTrayAsync,
+                SwitchProfileFromTrayAsync);
             Diag.Log("MainWindow: tray icon created");
         }
         catch (Exception ex)
@@ -387,6 +390,17 @@ public sealed class MainWindow : Window
         await AppHost.Core.StopAsync();
     }
 
+    private async Task SwitchProfileFromTrayAsync(string name)
+    {
+        var outcome = await ProfileSwitcher.SwitchAsync(name, null, null);
+        if (outcome.Start is { Started: false, Cancelled: false, Error: { Length: > 0 } error })
+        {
+            Diag.Log($"MainWindow: tray profile switch failed: {error}");
+            ShowFromTray();
+            await Dialogs.InfoAsync(this, Loc.T("ui.error"), error, Loc.T("home.coreHint"));
+        }
+    }
+
     private async Task StartupAutoConnectAsync()
     {
         if (!AppHost.Settings.AutoConnectOnStartup || AppHost.Core.IsRunning || AppHost.CurrentConfig is null)
@@ -395,6 +409,23 @@ public sealed class MainWindow : Window
         var outcome = await ProfileSwitcher.StartCurrentAsync(null, null);
         if (outcome is { Started: false, Error: { Length: > 0 } error })
             Diag.Log($"MainWindow: auto-connect failed: {error}");
+    }
+
+    /// <summary>
+    /// The updater overwrites the same .old path every time; remove it once the new
+    /// executable has stayed up long enough to be considered a successful start.
+    /// </summary>
+    private async Task CleanupOldBackupAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        var backup = AppUpdateService.OldBackupPath;
+        if (string.IsNullOrEmpty(backup) || !File.Exists(backup))
+            return;
+
+        if (AppUpdateService.TryDeleteOldBackup(out var error))
+            Diag.Log($"MainWindow: removed old update backup '{backup}'");
+        else
+            Diag.Log($"MainWindow: could not remove old update backup '{backup}': {error}");
     }
 
     private async Task RefreshCoreStatusAsync()

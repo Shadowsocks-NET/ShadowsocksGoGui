@@ -11,7 +11,7 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.2.0-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 10。
+`ShadowsocksGoGui-v1.2.1-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 10。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
 ## 功能
@@ -34,8 +34,9 @@ Windows x64 自包含单文件版可从
   流量刷新间隔、删除前确认、启动时检查订阅更新等。
 - **托盘与开机启动 / Tray & startup**：可启用托盘图标并在关闭窗口后继续后台运行；支持登录 Windows
   后自动启动（当前用户 `Run` 注册表，仅便携 exe）、启动时最小化到托盘，并可指定一个固定配置或
-  沿用上次关闭时的配置作为启动配置，也可在启动后自动连接。再次启动程序会唤醒已运行的窗口，
-  不会重复启动核心。
+  沿用上次关闭时的配置作为启动配置，也可在启动后自动连接。托盘右键菜单可直接切换配置；
+  如果核心正在运行，会先停止并用新配置重启。再次启动程序会唤醒已运行的窗口，不会重复启动核心。
+  更新到新版本并正常启动后，会自动删除同目录下的上一个版本备份 `ShadowsocksGoGui.exe.old`。
 
 ## 构建与运行
 

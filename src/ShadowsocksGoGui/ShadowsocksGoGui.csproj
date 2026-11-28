@@ -10,7 +10,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <Company>shadowsocks-go GUI</Company>
     <Product>Shadowsocks-go GUI</Product>
   </PropertyGroup>

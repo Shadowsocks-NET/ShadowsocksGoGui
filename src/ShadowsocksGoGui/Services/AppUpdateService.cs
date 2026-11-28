@@ -74,6 +74,43 @@ public static class AppUpdateService
         }
     }
 
+    /// <summary>Previous executable kept by the updater next to the current exe.</summary>
+    public static string? OldBackupPath
+    {
+        get
+        {
+            var path = CurrentExecutablePath;
+            if (string.IsNullOrEmpty(path) ||
+                !string.Equals(Path.GetFileName(path), ExpectedExeName, StringComparison.OrdinalIgnoreCase))
+                return null;
+            return path + ".old";
+        }
+    }
+
+    /// <summary>
+    /// Removes the previous-version backup after the new build has started successfully.
+    /// The updater overwrites this same path on every update, so it never creates duplicate names.
+    /// </summary>
+    public static bool TryDeleteOldBackup(out string error)
+    {
+        error = "";
+        var path = OldBackupPath;
+        if (string.IsNullOrEmpty(path))
+            return false;
+
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
     /// <summary>The portable single-file build can replace itself; dotnet-hosted debug runs cannot.</summary>
     public static bool CanSelfUpdate(out string reason)
     {
