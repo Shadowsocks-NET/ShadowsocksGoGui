@@ -1,6 +1,6 @@
 # shadowsocks-go GUI
 
-一个使用 **.NET 10 + Avalonia UI 12.2.0** 编写的跨平台图形前端，用于管理
+一个使用 **.NET 11 + Avalonia UI 12.2.0** 编写的跨平台图形前端，用于管理
 [database64128/shadowsocks-go](https://github.com/database64128/shadowsocks-go) v1.15.x 核心。
 
 GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 ss-go 源码。ss-go 的全部配置字段、
@@ -11,7 +11,7 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.2.1-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 10。
+`ShadowsocksGoGui-v1.2.1-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
 ## 功能
@@ -40,7 +40,7 @@ Windows x64 自包含单文件版可从
 
 ## 构建与运行
 
-需要 **.NET 10 SDK**（仅安装 .NET Runtime 不够）。
+需要 **.NET 11 SDK**（仅安装 .NET Runtime 不够）。
 
 ```powershell
 dotnet restore
@@ -57,6 +57,16 @@ dotnet publish src/ShadowsocksGoGui/ShadowsocksGoGui.csproj `
 
 如需自包含单文件，可把 `--self-contained false` 改为 `true` 并加上 `-p:PublishSingleFile=true`。
 macOS/Linux 可用对应的 RID，例如 `osx-arm64`、`linux-x64`。
+
+## 自动发布
+
+`.github/workflows/release.yml` 在 GitHub Release 发布后自动构建以下自包含单文件版本，并上传到该 Release：
+
+- Windows x64 / arm64
+- Linux x64 / arm64
+- macOS x64 / arm64
+
+Windows 资产同时提供 `.zip` 和供 GUI 自更新使用的 `.tar.zst`；Linux/macOS 提供 `.tar.gz`。工作流会生成汇总的 `SHA256SUMS.txt`。macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
 
 ## 核心程序
 

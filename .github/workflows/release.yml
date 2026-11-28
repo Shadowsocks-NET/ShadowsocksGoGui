@@ -1,0 +1,139 @@
+name: Build release assets
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  build:
+    name: Build ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+            exe: ShadowsocksGoGui.exe
+          - os: windows-latest
+            rid: win-arm64
+            exe: ShadowsocksGoGui.exe
+          - os: ubuntu-latest
+            rid: linux-x64
+            exe: ShadowsocksGoGui
+          - os: ubuntu-latest
+            rid: linux-arm64
+            exe: ShadowsocksGoGui
+          - os: macos-latest
+            rid: osx-x64
+            exe: ShadowsocksGoGui
+          - os: macos-latest
+            rid: osx-arm64
+            exe: ShadowsocksGoGui
+
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Publish self-contained executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.release.tag_name }}"
+          version="${tag#v}"
+          out="artifacts/${{ matrix.rid }}"
+          dotnet publish src/ShadowsocksGoGui/ShadowsocksGoGui.csproj \
+            -c Release \
+            -r "${{ matrix.rid }}" \
+            --self-contained true \
+            -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true \
+            -p:DebugType=None \
+            -p:DebugSymbols=false \
+            -p:Version="$version" \
+            -o "$out"
+          find "$out" -type f -name '*.pdb' -delete
+          test -f "$out/${{ matrix.exe }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.rid }}
+          path: artifacts/${{ matrix.rid }}
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    name: Package and upload to release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: build-*
+          path: artifacts
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd zip
+
+      - name: Create archives and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          safe_tag="${TAG//\//-}"
+          assets="$GITHUB_WORKSPACE/assets"
+          rm -rf "$assets" stage
+          mkdir -p "$assets" stage
+
+          for rid in win-x64 win-arm64 linux-x64 linux-arm64 osx-x64 osx-arm64; do
+            case "$rid" in
+              win-x64)      platform="windows-x64";  exe="ShadowsocksGoGui.exe" ;;
+              win-arm64)    platform="windows-arm64"; exe="ShadowsocksGoGui.exe" ;;
+              linux-x64)    platform="linux-x64";    exe="ShadowsocksGoGui" ;;
+              linux-arm64)  platform="linux-arm64";  exe="ShadowsocksGoGui" ;;
+              osx-x64)      platform="macos-x64";    exe="ShadowsocksGoGui" ;;
+              osx-arm64)    platform="macos-arm64";  exe="ShadowsocksGoGui" ;;
+            esac
+
+            src="artifacts/build-$rid"
+            outdir="stage/$rid"
+            mkdir -p "$outdir"
+            cp "$src/$exe" "$outdir/$exe"
+            if [[ "$platform" == "windows-"* ]]; then
+              tar -cf "stage/$rid.tar" -C "$outdir" "$exe"
+              zstd -19 -T0 -f "stage/$rid.tar" -o "$assets/ShadowsocksGoGui-${safe_tag}-${platform}.tar.zst"
+              ( cd "$outdir" && zip -q -9 "$assets/ShadowsocksGoGui-${safe_tag}-${platform}.zip" "$exe" )
+            else
+              chmod +x "$outdir/$exe"
+              tar -czf "$assets/ShadowsocksGoGui-${safe_tag}-${platform}.tar.gz" -C "$outdir" "$exe"
+            fi
+          done
+
+          rm -f "$assets/SHA256SUMS.txt"
+          ( cd "$assets" && LC_ALL=C sha256sum * > SHA256SUMS.txt )
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${TAG}" assets/* --clobber --repo "${{ github.repository }}"
