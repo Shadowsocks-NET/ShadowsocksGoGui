@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using ShadowsocksGoGui.Localization;
 using ShadowsocksGoGui.Models;
@@ -30,6 +31,14 @@ public sealed class MainWindow : Window
     {
         Diag.Log("MainWindow: start");
         Title = Loc.T("app.title");
+        try
+        {
+            Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://ShadowsocksGoGui/Assets/app.png")));
+        }
+        catch
+        {
+            // A missing icon must never prevent the window from opening.
+        }
         Width = 1240;
         Height = 880;
         MinWidth = 1000;

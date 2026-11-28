@@ -22,6 +22,7 @@ public static class UiKit
     public static Color CardColor => IsDark ? Color.Parse("#191C22") : Colors.White;
     public static Color TextColor => IsDark ? Color.Parse("#E5E7EB") : Color.Parse("#111827");
     public static Color SecondaryColor => IsDark ? Color.Parse("#9CA3AF") : Color.Parse("#6B7280");
+    public static string SecondaryColorHex => IsDark ? "#9CA3AF" : "#6B7280";
     public static Color BorderColor => IsDark ? Color.Parse("#2A2F39") : Color.Parse("#E3E6EB");
 
     public static TextBlock Text(string text, string? classes = null, double? size = null, bool wrap = false)

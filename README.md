@@ -11,7 +11,7 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.0.1-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 10。
+`ShadowsocksGoGui-v1.1.0-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 10。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
 ## 功能
@@ -29,7 +29,8 @@ Windows x64 自包含单文件版可从
   节点可用性标记，以及把节点添加为客户端、合并为客户端组或直接新建 profile。
   ss-go v1.15 只实现 Shadowsocks 2022，经典 AEAD 节点会标记为不可用。
 - **设置 / Settings**：核心路径（留空时自动在数据目录 `core/`、程序目录和 `PATH` 中查找）、
-  版本检测、GitHub Releases 更新检查与自动下载、界面语言（简体中文/English）、主题、日志级别、
+  版本检测、GitHub Releases 更新检查与自动下载、GUI 自身更新（下载 `tar.zst`、校验 SHA-256、
+  替换当前 exe 并重启）、界面语言（简体中文/English）、主题、日志级别、
   流量刷新间隔、删除前确认、启动时检查订阅更新等。
 
 ## 构建与运行

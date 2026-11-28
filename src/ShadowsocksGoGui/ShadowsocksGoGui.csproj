@@ -8,8 +8,9 @@
     <RootNamespace>ShadowsocksGoGui</RootNamespace>
     <AssemblyName>ShadowsocksGoGui</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
-    <Version>1.0.1</Version>
+    <Version>1.1.0</Version>
     <Company>shadowsocks-go GUI</Company>
     <Product>Shadowsocks-go GUI</Product>
   </PropertyGroup>

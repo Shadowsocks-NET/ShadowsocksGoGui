@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -21,6 +22,10 @@ public sealed class SettingsPage : UserControl, IDisposable
     private readonly TextBlock _versionText = UiKit.Text("", "caption", wrap: true);
     private readonly TextBlock _updateText = UiKit.Text("", "caption", wrap: true);
     private readonly Button _download;
+    private readonly TextBlock _appVersionText = UiKit.Text("", "caption", wrap: true);
+    private readonly TextBlock _appUpdateText = UiKit.Text("", "caption", wrap: true);
+    private readonly Button _appCheck;
+    private readonly Button _appInstall;
     private readonly ComboBox _language = new() { Classes = { "field" } };
     private readonly ComboBox _theme = new() { Classes = { "field" } };
     private readonly ComboBox _logLevel = new() { Classes = { "field" } };
@@ -30,15 +35,23 @@ public sealed class SettingsPage : UserControl, IDisposable
     private readonly CheckBox _autoCheck = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _autoDownload = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _checkSubs = new() { Classes = { "field" }, Content = "" };
+    private readonly CancellationTokenSource _appUpdateCts = new();
     private CoreRelease? _release;
+    private AppUpdateRelease? _appRelease;
     private bool _loading = true;
+    private bool _appUpdateBusy;
+    private bool _disposed;
 
     public SettingsPage()
     {
         _download = UiKit.Button("settings.downloadCore", () => _ = DownloadCoreAsync(), "ghost");
         _download.IsEnabled = false;
+        _appCheck = UiKit.Button("settings.checkAppUpdate", () => _ = CheckAppUpdateAsync(), "ghost");
+        _appInstall = UiKit.Button("settings.installAppUpdate", () => _ = InstallAppUpdateAsync(), "primary");
+        _appInstall.IsEnabled = false;
 
         var coreCard = BuildCoreCard();
+        var appUpdateCard = BuildAppUpdateCard();
         var appearance = BuildAppearanceCard();
         var runtime = BuildRuntimeCard();
         var data = BuildDataCard();
@@ -61,6 +74,7 @@ public sealed class SettingsPage : UserControl, IDisposable
         var root = new StackPanel { Spacing = 0 };
         root.Children.Add(UiKit.PageHeader("settings.title", "settings.subtitle"));
         root.Children.Add(coreCard);
+        root.Children.Add(appUpdateCard);
         root.Children.Add(middle);
         root.Children.Add(lower);
         Content = new ScrollViewer
@@ -73,6 +87,7 @@ public sealed class SettingsPage : UserControl, IDisposable
         LoadSettings();
         _loading = false;
         _ = RefreshVersionAsync();
+        RefreshAppVersion();
     }
 
 
@@ -172,6 +187,30 @@ public sealed class SettingsPage : UserControl, IDisposable
         body.Children.Add(_updateText);
         body.Children.Add(UiKit.Caption(Loc.T("settings.coreSource")));
 
+        return UiKit.Card(body);
+    }
+
+    private Control BuildAppUpdateCard()
+    {
+        var buttons = new WrapPanel();
+        buttons.Children.Add(Pad(_appCheck));
+        buttons.Children.Add(Pad(_appInstall));
+
+        var info = new StackPanel { Spacing = 3 };
+        info.Children.Add(_appVersionText);
+        info.Children.Add(_appUpdateText);
+
+        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(info, 0);
+        Grid.SetColumn(buttons, 1);
+        top.Children.Add(info);
+        top.Children.Add(buttons);
+
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(UiKit.SectionHeader("settings.appUpdate", "settings.appUpdateHint"));
+        body.Children.Add(top);
+        body.Children.Add(UiKit.Separator());
+        body.Children.Add(UiKit.Link(Loc.T("settings.openReleases"), () => OpenUrl(AppUpdateService.ReleasesPageUrl)));
         return UiKit.Card(body);
     }
 
@@ -406,6 +445,157 @@ public sealed class SettingsPage : UserControl, IDisposable
         await RefreshVersionAsync();
     }
 
+    // -----------------------------------------------------------------------
+    // GUI self-update
+    // -----------------------------------------------------------------------
+
+    private void RefreshAppVersion()
+    {
+        _appVersionText.Text = Loc.F("settings.appVersion", AppUpdateService.CurrentVersionText);
+        if (!AppUpdateService.CanSelfUpdate(out _))
+        {
+            SetAppUpdateText(Loc.T("settings.appUpdateUnsupported"), "#D97706");
+            _appInstall.IsEnabled = false;
+            return;
+        }
+
+        SetAppUpdateText(Loc.T("settings.appUpdateIdle"), UiKit.SecondaryColorHex);
+        _appInstall.IsEnabled = false;
+    }
+
+    private async Task CheckAppUpdateAsync()
+    {
+        if (_appUpdateBusy || _disposed)
+            return;
+
+        _appUpdateBusy = true;
+        _appCheck.IsEnabled = false;
+        _appInstall.IsEnabled = false;
+        SetAppUpdateText(Loc.T("settings.checkingAppUpdate"), UiKit.SecondaryColorHex);
+        try
+        {
+            var release = await AppUpdateService.CheckLatestReleaseAsync(_appUpdateCts.Token);
+            if (_disposed)
+                return;
+            _appRelease = release;
+            if (release is null)
+            {
+                SetAppUpdateText(Loc.F("settings.appUpdateFailed", "GitHub API request failed"), "#DC2626");
+                return;
+            }
+
+            if (release.HasUpdate)
+            {
+                var asset = release.AssetName is { Length: > 0 } name ? "\n" + name : "";
+                SetAppUpdateText(Loc.F("settings.appUpdateAvailable", release.TagName) + asset, "#D97706");
+                _appInstall.IsEnabled = release.AssetUrl is not null && AppUpdateService.CanSelfUpdate(out _);
+            }
+            else
+            {
+                SetAppUpdateText(Loc.F("settings.appUpdateLatest", release.TagName), "#16A34A");
+                _appInstall.IsEnabled = false;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("SettingsPage.CheckAppUpdate", ex);
+            if (!_disposed)
+                SetAppUpdateText(Loc.F("settings.appUpdateFailed", ex.Message), "#DC2626");
+        }
+        finally
+        {
+            _appUpdateBusy = false;
+            if (!_disposed)
+                _appCheck.IsEnabled = true;
+        }
+    }
+
+    private async Task InstallAppUpdateAsync()
+    {
+        if (_appUpdateBusy || _disposed || _appRelease is not { HasUpdate: true, AssetUrl: not null })
+            return;
+        if (!AppUpdateService.CanSelfUpdate(out _))
+        {
+            SetAppUpdateText(Loc.T("settings.appUpdateUnsupported"), "#D97706");
+            return;
+        }
+
+        var owner = Window;
+        if (owner is null)
+            return;
+        _appUpdateBusy = true;
+        _appCheck.IsEnabled = false;
+        _appInstall.IsEnabled = false;
+        try
+        {
+            var confirmed = await Dialogs.ConfirmAsync(
+                owner,
+                Loc.T("settings.appUpdateConfirmTitle"),
+                Loc.F("settings.appUpdateConfirmBody", _appRelease.TagName),
+                "settings.appUpdateRestart");
+            if (!confirmed || _disposed)
+                return;
+
+            SetAppUpdateText(Loc.F("settings.appUpdateDownloading", 0), UiKit.SecondaryColorHex);
+            var progress = new Progress<(long Received, long Total)>(p =>
+            {
+                if (_disposed)
+                    return;
+                var pct = p.Total > 0 ? (int)Math.Clamp(p.Received * 100 / p.Total, 0, 100) : 0;
+                SetAppUpdateText(Loc.F("settings.appUpdateDownloading", pct), UiKit.SecondaryColorHex);
+            });
+
+            var result = await AppUpdateService.DownloadAsync(_appRelease, progress, _appUpdateCts.Token);
+            if (_disposed)
+                return;
+            if (!result.Ok)
+            {
+                SetAppUpdateText(Loc.F("settings.appUpdateFailed", result.Message), "#DC2626");
+                return;
+            }
+
+            SetAppUpdateText(Loc.T("settings.appUpdateReady"), "#16A34A");
+            if (!AppUpdateService.StartUpdater(result.StagedExePath, out var error))
+            {
+                SetAppUpdateText(Loc.F("settings.appUpdateFailed", error), "#DC2626");
+                return;
+            }
+
+            AppHost.SaveCurrent();
+            SetAppUpdateText(Loc.T("settings.appUpdateRestarting"), "#16A34A");
+            await AppHost.Core.StopAsync();
+            await Task.Delay(250);
+            Window?.Close();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("SettingsPage.InstallAppUpdate", ex);
+            if (!_disposed)
+                SetAppUpdateText(Loc.F("settings.appUpdateFailed", ex.Message), "#DC2626");
+        }
+        finally
+        {
+            _appUpdateBusy = false;
+            if (!_disposed)
+            {
+                _appCheck.IsEnabled = true;
+                _appInstall.IsEnabled = _appRelease is { HasUpdate: true, AssetUrl: not null };
+            }
+        }
+    }
+
+    private void SetAppUpdateText(string text, string colorHex)
+    {
+        _appUpdateText.Text = text;
+        _appUpdateText.Foreground = new SolidColorBrush(Color.Parse(colorHex));
+    }
+
     private static void OpenUrl(string url)
     {
         try
@@ -424,5 +614,8 @@ public sealed class SettingsPage : UserControl, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        try { _appUpdateCts.Cancel(); } catch { }
+        _appUpdateCts.Dispose();
     }
 }
