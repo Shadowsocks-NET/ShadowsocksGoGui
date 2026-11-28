@@ -95,7 +95,7 @@ jobs:
       - name: Install packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y zstd zip
+          sudo apt-get install -y zstd
 
       - name: Create archives and checksums
         shell: bash
@@ -120,14 +120,9 @@ jobs:
             outdir="stage/$rid"
             mkdir -p "$outdir"
             cp "$src/$exe" "$outdir/$exe"
-            if [[ "$platform" == "windows-"* ]]; then
-              tar -cf "stage/$rid.tar" -C "$outdir" "$exe"
-              zstd -19 -T0 -f "stage/$rid.tar" -o "$assets/ShadowsocksGoGui-${safe_tag}-${platform}.tar.zst"
-              ( cd "$outdir" && zip -q -9 "$assets/ShadowsocksGoGui-${safe_tag}-${platform}.zip" "$exe" )
-            else
-              chmod +x "$outdir/$exe"
-              tar -czf "$assets/ShadowsocksGoGui-${safe_tag}-${platform}.tar.gz" -C "$outdir" "$exe"
-            fi
+            chmod +x "$outdir/$exe"
+            tar -cf "stage/$rid.tar" -C "$outdir" "$exe"
+            zstd -19 -T0 -f "stage/$rid.tar" -o "$assets/ShadowsocksGoGui-${safe_tag}-${platform}.tar.zst"
           done
 
           rm -f "$assets/SHA256SUMS.txt"

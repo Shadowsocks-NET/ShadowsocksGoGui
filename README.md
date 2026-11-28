@@ -28,6 +28,8 @@ v1.3.0 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产
 
 macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
 
+> 打包格式从下一个 Release 起统一为 `.tar.zst`：Windows、Linux、macOS 都不再生成 `.zip` 或 `.tar.gz`。v1.3.0 已发布资产仍保留现有格式。
+
 ## 功能
 
 - **概览 / Home**：选择并启动/停止当前配置文件，查看服务器、客户端、路由和 API 监听器概况；
@@ -80,7 +82,7 @@ macOS/Linux 可用对应的 RID，例如 `osx-arm64`、`linux-x64`。
 - Linux x64 / arm64
 - macOS x64 / arm64
 
-Windows 资产同时提供 `.zip` 和供 GUI 自更新使用的 `.tar.zst`；Linux/macOS 提供 `.tar.gz`。工作流会生成汇总的 `SHA256SUMS.txt`。macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
+从下一个 Release 起，所有平台统一产出 `.tar.zst`：Windows 的 `.tar.zst` 继续供 GUI 自更新使用，Linux/macOS 也改为 `.tar.zst`，不再生成 `.zip` 或 `.tar.gz`。工作流会生成汇总的 `SHA256SUMS.txt`。macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
 
 Release tag 必须指向包含该工作流的提交，工作流会按 tag 去掉前缀 `v` 后覆盖 exe 的版本号。
 
