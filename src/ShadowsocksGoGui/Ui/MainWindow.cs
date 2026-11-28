@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
@@ -26,6 +27,11 @@ public sealed class MainWindow : Window
     private readonly Dictionary<int, Control> _pageCache = new();
     private bool _rebuildPending;
     private bool _versionBusy;
+    private bool _exitRequested;
+    private bool _firstOpened;
+    private TrayIconController? _tray;
+
+    public bool CanHideToTray => _tray is { IsVisible: true };
 
     public MainWindow()
     {
@@ -94,38 +100,70 @@ public sealed class MainWindow : Window
 
         Loc.Changed += OnLanguageChanged;
         AppHost.UiSettingsChanged += OnUiSettingsChanged;
+        AppHost.TraySettingsChanged += OnTraySettingsChanged;
         AppHost.ProfileChanged += OnProfileChanged;
         AppHost.Core.StateChanged += OnCoreStateChanged;
+        ApplyTraySettings();
         Opened += (_, _) =>
         {
             Diag.Log("MainWindow: opened");
             FitToScreen();
+            if (_firstOpened)
+                return;
+            _firstOpened = true;
+            if ((StartupOptions.StartMinimized || AppHost.Settings.StartMinimized) && _tray is { IsVisible: true })
+            {
+                Diag.Log("MainWindow: start hidden in tray");
+                Hide();
+            }
             _ = RefreshCoreStatusAsync();
             _ = StartupUpdateCheckAsync();
             _ = StartupSubscriptionCheckAsync();
+            _ = StartupAutoConnectAsync();
         };
-        Closing += (_, _) =>
+        Closing += (_, e) =>
         {
+            if (!_exitRequested && AppHost.Settings.CloseToTray && _tray is { IsVisible: true })
+            {
+                e.Cancel = true;
+                Hide();
+                Diag.Log("MainWindow: hidden to tray");
+                return;
+            }
+
             AppHost.SaveCurrent();
             try { AppHost.Core.StopAsync().GetAwaiter().GetResult(); } catch { }
             DisposePages();
+            DisposeTray();
         };
         UpdateTitle();
     }
 
-    private void OnLanguageChanged(object? sender, EventArgs e) => ScheduleRebuild();
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        _tray?.RefreshText();
+        ScheduleRebuild();
+    }
 
     private void OnUiSettingsChanged(object? sender, EventArgs e) => ScheduleRebuild();
+
+    private void OnTraySettingsChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(ApplyTraySettings);
 
     private void OnProfileChanged(object? sender, EventArgs e) =>
         Dispatcher.UIThread.Post(() =>
         {
+            _tray?.UpdateState();
             UpdateTitle();
             _ = RefreshCoreStatusAsync();
         });
 
     private void OnCoreStateChanged(object? sender, EventArgs e) =>
-        Dispatcher.UIThread.Post(() => _ = RefreshCoreStatusAsync());
+        Dispatcher.UIThread.Post(() =>
+        {
+            _tray?.UpdateState();
+            _ = RefreshCoreStatusAsync();
+        });
 
     private void ScheduleRebuild()
     {
@@ -262,6 +300,101 @@ public sealed class MainWindow : Window
             }
         }
         _pageCache.Clear();
+    }
+
+    private void ApplyTraySettings()
+    {
+        if (!OperatingSystem.IsWindows() || !AppHost.Settings.EnableTrayIcon)
+        {
+            DisposeTray();
+            return;
+        }
+        if (_tray is { IsVisible: true })
+        {
+            _tray.UpdateState();
+            return;
+        }
+
+        DisposeTray();
+        try
+        {
+            _tray = new TrayIconController(
+                ShowFromTray,
+                ExitApplication,
+                StartCoreFromTrayAsync,
+                StopCoreFromTrayAsync);
+            Diag.Log("MainWindow: tray icon created");
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("MainWindow: tray icon", ex);
+            _tray = null;
+        }
+    }
+
+    private void DisposeTray()
+    {
+        if (_tray is null)
+            return;
+        try { _tray.Dispose(); }
+        catch { }
+        _tray = null;
+        Diag.Log("MainWindow: tray icon disposed");
+    }
+
+    public void ShowFromTray()
+    {
+        ShowInTaskbar = true;
+        Show();
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private void ExitApplication()
+    {
+        if (_exitRequested)
+            return;
+        _exitRequested = true;
+        Diag.Log("MainWindow: exit from tray");
+        AppHost.SaveCurrent();
+        try { AppHost.Core.StopAsync().GetAwaiter().GetResult(); } catch { }
+        DisposePages();
+        DisposeTray();
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            desktop.Shutdown();
+        else
+            Close();
+    }
+
+    /// <summary>Closes the window without hiding to tray, used by the self-updater.</summary>
+    public void CloseForUpdate()
+    {
+        _exitRequested = true;
+        DisposeTray();
+        Close();
+    }
+
+    private async Task StartCoreFromTrayAsync()
+    {
+        var outcome = await ProfileSwitcher.StartCurrentAsync(null, null);
+        if (outcome is { Started: false, Error: { Length: > 0 } error })
+            Diag.Log($"MainWindow: tray start core failed: {error}");
+    }
+
+    private async Task StopCoreFromTrayAsync()
+    {
+        await AppHost.Core.StopAsync();
+    }
+
+    private async Task StartupAutoConnectAsync()
+    {
+        if (!AppHost.Settings.AutoConnectOnStartup || AppHost.Core.IsRunning || AppHost.CurrentConfig is null)
+            return;
+        Diag.Log($"MainWindow: auto-connect startup profile '{AppHost.CurrentProfileName}'");
+        var outcome = await ProfileSwitcher.StartCurrentAsync(null, null);
+        if (outcome is { Started: false, Error: { Length: > 0 } error })
+            Diag.Log($"MainWindow: auto-connect failed: {error}");
     }
 
     private async Task RefreshCoreStatusAsync()

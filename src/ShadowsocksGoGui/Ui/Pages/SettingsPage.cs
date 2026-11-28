@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using ShadowsocksGoGui.Localization;
 using ShadowsocksGoGui.Services;
+using ShadowsocksGoGui.Ui;
 
 namespace ShadowsocksGoGui.Ui.Pages;
 
@@ -35,10 +36,18 @@ public sealed class SettingsPage : UserControl, IDisposable
     private readonly CheckBox _autoCheck = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _autoDownload = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _checkSubs = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _trayEnabled = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _closeToTray = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _startMinimized = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _autoStart = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _autoConnect = new() { Classes = { "field" }, Content = "" };
+    private readonly ComboBox _startupMode = new() { Classes = { "field" } };
+    private readonly ComboBox _startupProfile = new() { Classes = { "field" } };
     private readonly CancellationTokenSource _appUpdateCts = new();
     private CoreRelease? _release;
     private AppUpdateRelease? _appRelease;
     private bool _loading = true;
+    private bool _loadingStartupProfile;
     private bool _appUpdateBusy;
     private bool _disposed;
 
@@ -52,6 +61,7 @@ public sealed class SettingsPage : UserControl, IDisposable
 
         var coreCard = BuildCoreCard();
         var appUpdateCard = BuildAppUpdateCard();
+        var startupCard = BuildStartupCard();
         var appearance = BuildAppearanceCard();
         var runtime = BuildRuntimeCard();
         var data = BuildDataCard();
@@ -75,6 +85,7 @@ public sealed class SettingsPage : UserControl, IDisposable
         root.Children.Add(UiKit.PageHeader("settings.title", "settings.subtitle"));
         root.Children.Add(coreCard);
         root.Children.Add(appUpdateCard);
+        root.Children.Add(startupCard);
         root.Children.Add(middle);
         root.Children.Add(lower);
         Content = new ScrollViewer
@@ -86,6 +97,7 @@ public sealed class SettingsPage : UserControl, IDisposable
 
         LoadSettings();
         _loading = false;
+        AppHost.ProfilesChanged += OnProfilesChanged;
         _ = RefreshVersionAsync();
         RefreshAppVersion();
     }
@@ -102,6 +114,21 @@ public sealed class SettingsPage : UserControl, IDisposable
         _inlineHelp.IsChecked = s.ShowInlineHelp;
         _confirmDelete.IsChecked = s.ConfirmDestructiveActions;
         _checkSubs.IsChecked = s.CheckSubscriptionUpdatesOnStartup;
+        _trayEnabled.IsChecked = s.EnableTrayIcon && OperatingSystem.IsWindows();
+        _closeToTray.IsChecked = _trayEnabled.IsChecked == true && s.CloseToTray;
+        _startMinimized.IsChecked = _trayEnabled.IsChecked == true && s.StartMinimized;
+        _closeToTray.IsEnabled = _trayEnabled.IsChecked == true;
+        _startMinimized.IsEnabled = _trayEnabled.IsChecked == true;
+        _autoStart.IsEnabled = StartupService.IsSupported;
+        _autoStart.IsChecked = StartupService.IsSupported && StartupService.IsEnabled;
+        _autoConnect.IsChecked = s.AutoConnectOnStartup;
+
+        _startupMode.Items.Clear();
+        _startupMode.Items.Add(new ComboBoxItem { Content = Loc.T("settings.startupLast"), Tag = "last" });
+        _startupMode.Items.Add(new ComboBoxItem { Content = Loc.T("settings.startupFixed"), Tag = "fixed" });
+        SelectByTag(_startupMode, s.StartupProfileMode);
+        _startupProfile.IsEnabled = s.StartupProfileMode == "fixed";
+        RefreshStartupProfiles();
 
         _language.Items.Clear();
         foreach (var lang in Loc.Languages)
@@ -212,6 +239,154 @@ public sealed class SettingsPage : UserControl, IDisposable
         body.Children.Add(UiKit.Separator());
         body.Children.Add(UiKit.Link(Loc.T("settings.openReleases"), () => OpenUrl(AppUpdateService.ReleasesPageUrl)));
         return UiKit.Card(body);
+    }
+
+    private Control BuildStartupCard()
+    {
+        _trayEnabled.IsCheckedChanged += (_, _) =>
+        {
+            if (_loading)
+                return;
+            var enabled = _trayEnabled.IsChecked == true;
+            AppHost.Settings.EnableTrayIcon = enabled;
+            if (!enabled)
+            {
+                AppHost.Settings.CloseToTray = false;
+                AppHost.Settings.StartMinimized = false;
+            }
+
+            _loading = true;
+            _closeToTray.IsChecked = enabled && AppHost.Settings.CloseToTray;
+            _startMinimized.IsChecked = enabled && AppHost.Settings.StartMinimized;
+            _loading = false;
+            _closeToTray.IsEnabled = enabled;
+            _startMinimized.IsEnabled = enabled;
+
+            AppHost.RaiseTraySettingsChanged();
+            StartupService.UpdateCommandIfEnabled(AppHost.Settings.StartMinimized);
+        };
+        _closeToTray.IsCheckedChanged += (_, _) =>
+        {
+            if (_loading)
+                return;
+            AppHost.Settings.CloseToTray = _closeToTray.IsChecked == true;
+            AppHost.RaiseTraySettingsChanged();
+        };
+        _startMinimized.IsCheckedChanged += (_, _) =>
+        {
+            if (_loading)
+                return;
+            AppHost.Settings.StartMinimized = _startMinimized.IsChecked == true;
+            StartupService.UpdateCommandIfEnabled(AppHost.Settings.StartMinimized);
+        };
+        _autoStart.IsCheckedChanged += (_, _) =>
+        {
+            if (_loading)
+                return;
+            var enabled = _autoStart.IsChecked == true;
+            if (enabled && !StartupService.IsSupported)
+            {
+                _loading = true;
+                _autoStart.IsChecked = false;
+                _loading = false;
+                _ = ShowStartupErrorAsync(Loc.T("settings.autoStartUnsupported"));
+                return;
+            }
+
+            var (ok, error) = StartupService.SetEnabled(enabled, AppHost.Settings.StartMinimized);
+            if (!ok)
+            {
+                _loading = true;
+                _autoStart.IsChecked = !enabled;
+                _loading = false;
+                _ = ShowStartupErrorAsync(error);
+                return;
+            }
+            AppHost.Settings.AutoStartAtLogin = enabled;
+        };
+        _autoConnect.IsCheckedChanged += (_, _) =>
+        {
+            if (!_loading)
+                AppHost.Settings.AutoConnectOnStartup = _autoConnect.IsChecked == true;
+        };
+        _startupMode.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _startupMode.SelectedItem is not ComboBoxItem item || item.Tag is not string mode)
+                return;
+            AppHost.Settings.StartupProfileMode = mode;
+            _startupProfile.IsEnabled = mode == "fixed";
+            if (mode == "fixed" && _startupProfile.SelectedItem is string fixedName)
+                AppHost.Settings.StartupProfile = fixedName;
+        };
+        _startupProfile.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _loadingStartupProfile || AppHost.Settings.StartupProfileMode != "fixed")
+                return;
+            if (_startupProfile.SelectedItem is string name)
+                AppHost.Settings.StartupProfile = name;
+        };
+
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(UiKit.SectionHeader("settings.startup", "settings.startupHint"));
+        body.Children.Add(Line(Loc.T("settings.enableTray"), _trayEnabled));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.enableTrayHint")));
+        body.Children.Add(Line(Loc.T("settings.closeToTray"), _closeToTray));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.closeToTrayHint")));
+        body.Children.Add(Line(Loc.T("settings.startMinimized"), _startMinimized));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.startMinimizedHint")));
+        body.Children.Add(UiKit.Separator());
+        body.Children.Add(Line(Loc.T("settings.autoStart"), _autoStart));
+        body.Children.Add(UiKit.Caption(StartupService.IsSupported
+            ? Loc.T("settings.autoStartHint")
+            : Loc.T("settings.autoStartUnsupported")));
+        body.Children.Add(Line(Loc.T("settings.autoConnect"), _autoConnect));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.autoConnectHint")));
+        body.Children.Add(UiKit.Separator());
+        body.Children.Add(UiKit.Text(Loc.T("settings.startupProfile"), "fieldLabel"));
+        var profileRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        var modeLabel = UiKit.Text(Loc.T("settings.startupMode"), "fieldLabel");
+        modeLabel.Margin = new Thickness(0, 0, 8, 4);
+        Grid.SetColumn(modeLabel, 0);
+        Grid.SetColumn(_startupMode, 1);
+        profileRow.Children.Add(modeLabel);
+        profileRow.Children.Add(_startupMode);
+        body.Children.Add(profileRow);
+        var profilePick = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        var profileLabel = UiKit.Text(Loc.T("settings.startupProfilePick"), "fieldLabel");
+        profileLabel.Margin = new Thickness(0, 0, 8, 4);
+        Grid.SetColumn(profileLabel, 0);
+        Grid.SetColumn(_startupProfile, 1);
+        profilePick.Children.Add(profileLabel);
+        profilePick.Children.Add(_startupProfile);
+        body.Children.Add(profilePick);
+        body.Children.Add(UiKit.Caption(Loc.T("settings.startupProfileHint")));
+        return UiKit.Card(body);
+    }
+
+    private void RefreshStartupProfiles()
+    {
+        var names = AppHost.Profiles().Where(p => !p.IsBroken).Select(p => p.Name).ToList();
+        var current = AppHost.CurrentProfileName;
+        var wanted = AppHost.Settings.StartupProfile;
+        if (wanted.Length == 0 || !names.Contains(wanted))
+            wanted = current is { Length: > 0 } && names.Contains(current) ? current : names.FirstOrDefault();
+
+        _loadingStartupProfile = true;
+        _startupProfile.ItemsSource = names;
+        _startupProfile.SelectedItem = wanted;
+        _loadingStartupProfile = false;
+
+        if (AppHost.Settings.StartupProfileMode == "fixed" && wanted is not null)
+            AppHost.Settings.StartupProfile = wanted;
+    }
+
+    private void OnProfilesChanged(object? sender, EventArgs e) =>
+        Avalonia.Threading.Dispatcher.UIThread.Post(RefreshStartupProfiles);
+
+    private async Task ShowStartupErrorAsync(string error)
+    {
+        if (Window is not null)
+            await Dialogs.InfoAsync(Window, Loc.T("settings.startup"), error, Loc.T("ui.error"));
     }
 
     private static Control Pad(Control c)
@@ -568,7 +743,10 @@ public sealed class SettingsPage : UserControl, IDisposable
             SetAppUpdateText(Loc.T("settings.appUpdateRestarting"), "#16A34A");
             await AppHost.Core.StopAsync();
             await Task.Delay(250);
-            Window?.Close();
+            if (Window is MainWindow mainWindow)
+                mainWindow.CloseForUpdate();
+            else
+                Window?.Close();
         }
         catch (OperationCanceledException)
         {
@@ -615,6 +793,7 @@ public sealed class SettingsPage : UserControl, IDisposable
     public void Dispose()
     {
         _disposed = true;
+        AppHost.ProfilesChanged -= OnProfilesChanged;
         try { _appUpdateCts.Cancel(); } catch { }
         _appUpdateCts.Dispose();
     }

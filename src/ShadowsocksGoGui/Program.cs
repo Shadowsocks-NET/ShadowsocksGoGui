@@ -9,7 +9,16 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        StartupOptions.Parse(args);
         StartupDiagnostics.Install();
+
+        if (!SingleInstanceService.TryAcquire())
+        {
+            if (!SingleInstanceService.NotifyExistingInstance())
+                Diag.Log("SingleInstance: existing instance could not be activated");
+            return;
+        }
+
         try
         {
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
@@ -21,6 +30,7 @@ internal static class Program
         }
         finally
         {
+            SingleInstanceService.Release();
             Diag.Log("App stopped");
         }
     }

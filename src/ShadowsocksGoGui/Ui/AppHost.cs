@@ -23,6 +23,7 @@ public static class AppHost
     public static event EventHandler? ProfileChanged;
     public static event EventHandler? ProfilesChanged;
     public static event EventHandler? UiSettingsChanged;
+    public static event EventHandler? TraySettingsChanged;
 
     public static void Initialize()
     {
@@ -31,11 +32,54 @@ public static class AppHost
         Loc.SetLanguage(string.IsNullOrWhiteSpace(Settings.Language) ? Loc.ZhHans : Settings.Language);
         Settings.Language = Loc.Language;
 
+        if (!OperatingSystem.IsWindows())
+        {
+            Settings.EnableTrayIcon = false;
+            Settings.CloseToTray = false;
+            Settings.StartMinimized = false;
+        }
+        if (!Settings.EnableTrayIcon)
+        {
+            Settings.CloseToTray = false;
+            Settings.StartMinimized = false;
+        }
+        if (Settings.StartupProfileMode is not ("last" or "fixed"))
+            Settings.StartupProfileMode = "last";
+
+        if (StartupService.IsSupported)
+        {
+            if (StartupService.IsEnabled)
+            {
+                Settings.AutoStartAtLogin = true;
+                StartupService.UpdateCommandIfEnabled(Settings.StartMinimized);
+            }
+            else
+            {
+                Settings.AutoStartAtLogin = false;
+            }
+        }
+        else
+        {
+            Settings.AutoStartAtLogin = false;
+        }
+
         var names = ProfileStore.List().Where(p => !p.IsBroken).Select(p => p.Name).ToList();
-        var initial = Settings.LastProfile;
-        if (string.IsNullOrEmpty(initial) || !names.Contains(initial))
-            initial = names.FirstOrDefault();
+        var initial = ResolveStartupProfile(names);
         SelectProfile(initial, force: true);
+        Diag.Log($"AppHost: startup profile='{initial ?? "(none)"}' mode={Settings.StartupProfileMode} autoStart={Settings.AutoStartAtLogin} tray={Settings.EnableTrayIcon} closeToTray={Settings.CloseToTray}");
+    }
+
+    public static string? ResolveStartupProfile(IReadOnlyList<string>? names = null)
+    {
+        names ??= ProfileStore.List().Where(p => !p.IsBroken).Select(p => p.Name).ToList();
+        if (Settings.StartupProfileMode == "fixed")
+        {
+            if (!string.IsNullOrEmpty(Settings.StartupProfile) && names.Contains(Settings.StartupProfile))
+                return Settings.StartupProfile;
+        }
+        if (!string.IsNullOrEmpty(Settings.LastProfile) && names.Contains(Settings.LastProfile))
+            return Settings.LastProfile;
+        return names.FirstOrDefault();
     }
 
     public static void ApplyTheme()
@@ -110,6 +154,8 @@ public static class AppHost
     public static void NotifyProfilesChanged() => ProfilesChanged?.Invoke(null, EventArgs.Empty);
 
     public static void RaiseUiSettingsChanged() => UiSettingsChanged?.Invoke(null, EventArgs.Empty);
+
+    public static void RaiseTraySettingsChanged() => TraySettingsChanged?.Invoke(null, EventArgs.Empty);
 
     public static void SaveCurrent()
     {

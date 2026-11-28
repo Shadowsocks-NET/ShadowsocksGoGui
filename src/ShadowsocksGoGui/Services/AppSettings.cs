@@ -19,6 +19,13 @@ public sealed class AppSettings : ObservableObject
     private string _lastProfile = "";
     private bool _confirmDestructiveActions = true;
     private bool _checkSubscriptionUpdatesOnStartup = true;
+    private bool _enableTrayIcon = OperatingSystem.IsWindows();
+    private bool _closeToTray = OperatingSystem.IsWindows();
+    private bool _startMinimized;
+    private bool _autoStartAtLogin;
+    private bool _autoConnectOnStartup;
+    private string _startupProfileMode = "last";
+    private string _startupProfile = "";
 
     public string CorePath { get => _corePath; set { if (SetProperty(ref _corePath, value ?? "")) AppSettingsStore.RequestSave(); } }
     public bool AutoCheckCoreUpdates { get => _autoCheckCoreUpdates; set { if (SetProperty(ref _autoCheckCoreUpdates, value)) AppSettingsStore.RequestSave(); } }
@@ -31,6 +38,13 @@ public sealed class AppSettings : ObservableObject
     public string LastProfile { get => _lastProfile; set { if (SetProperty(ref _lastProfile, value ?? "")) AppSettingsStore.RequestSave(); } }
     public bool ConfirmDestructiveActions { get => _confirmDestructiveActions; set { if (SetProperty(ref _confirmDestructiveActions, value)) AppSettingsStore.RequestSave(); } }
     public bool CheckSubscriptionUpdatesOnStartup { get => _checkSubscriptionUpdatesOnStartup; set { if (SetProperty(ref _checkSubscriptionUpdatesOnStartup, value)) AppSettingsStore.RequestSave(); } }
+    public bool EnableTrayIcon { get => _enableTrayIcon; set { if (SetProperty(ref _enableTrayIcon, value)) AppSettingsStore.RequestSave(); } }
+    public bool CloseToTray { get => _closeToTray; set { if (SetProperty(ref _closeToTray, value)) AppSettingsStore.RequestSave(); } }
+    public bool StartMinimized { get => _startMinimized; set { if (SetProperty(ref _startMinimized, value)) AppSettingsStore.RequestSave(); } }
+    public bool AutoStartAtLogin { get => _autoStartAtLogin; set { if (SetProperty(ref _autoStartAtLogin, value)) AppSettingsStore.RequestSave(); } }
+    public bool AutoConnectOnStartup { get => _autoConnectOnStartup; set { if (SetProperty(ref _autoConnectOnStartup, value)) AppSettingsStore.RequestSave(); } }
+    public string StartupProfileMode { get => _startupProfileMode; set { if (SetProperty(ref _startupProfileMode, value ?? "last")) AppSettingsStore.RequestSave(); } }
+    public string StartupProfile { get => _startupProfile; set { if (SetProperty(ref _startupProfile, value ?? "")) AppSettingsStore.RequestSave(); } }
 }
 
 public static class AppSettingsStore

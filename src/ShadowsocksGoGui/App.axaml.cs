@@ -1,5 +1,6 @@
 using System;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using ShadowsocksGoGui.Services;
@@ -25,8 +26,24 @@ public partial class App : Application
             if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
             {
                 Diag.Log("App.Initialize: MainWindow");
-                desktop.MainWindow = new MainWindow();
-                desktop.Exit += (_, _) => AppHost.SaveCurrent();
+                var window = new MainWindow();
+                desktop.MainWindow = window;
+                desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                SingleInstanceService.ActivationRequested += (_, _) =>
+                    Avalonia.Threading.Dispatcher.UIThread.Post(window.ShowFromTray);
+                SingleInstanceService.StartListening();
+                if ((StartupOptions.StartMinimized || AppHost.Settings.StartMinimized) && window.CanHideToTray)
+                {
+                    Diag.Log("App.Initialize: startup minimized to tray");
+                    window.ShowInTaskbar = false;
+                    window.WindowState = WindowState.Minimized;
+                }
+                window.Closed += (_, _) => desktop.Shutdown();
+                desktop.Exit += (_, _) =>
+                {
+                    AppHost.SaveCurrent();
+                    try { AppHost.Core.StopAsync().GetAwaiter().GetResult(); } catch { }
+                };
                 Diag.Log("App.Initialize: MainWindow created");
             }
         }
