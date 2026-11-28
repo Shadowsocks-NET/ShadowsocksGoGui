@@ -82,6 +82,8 @@ macOS/Linux 可用对应的 RID，例如 `osx-arm64`、`linux-x64`。
 - Linux x64 / arm64
 - macOS x64 / arm64
 
+构建目标只区分操作系统和 CPU 架构（x64/arm64）；`x86-64-v2/v3/v4` 不是 .NET RID，不单独打包。
+
 从下一个 Release 起，所有平台统一产出 `.tar.zst`：Windows 的 `.tar.zst` 继续供 GUI 自更新使用，Linux/macOS 也改为 `.tar.zst`，不再生成 `.zip` 或 `.tar.gz`。工作流会生成汇总的 `SHA256SUMS.txt`。macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
 
 Release tag 必须指向包含该工作流的提交，工作流会按 tag 去掉前缀 `v` 后覆盖 exe 的版本号。
