@@ -98,6 +98,7 @@ public sealed class MainWindow : Window
         Closing += (_, _) =>
         {
             AppHost.SaveCurrent();
+            try { AppHost.Core.StopAsync().GetAwaiter().GetResult(); } catch { }
             DisposePages();
         };
         UpdateTitle();

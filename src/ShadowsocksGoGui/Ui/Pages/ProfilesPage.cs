@@ -32,6 +32,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
     private string? _loadedProfile;
     private bool _loading;
     private bool _dirty;
+    private bool _switching;
     private DateTime _loadedAt = DateTime.MinValue;
 
     public ProfilesPage()
@@ -143,13 +144,27 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 Margin = new Thickness(0, 0, 0, 2),
                 Cursor = new Cursor(StandardCursorType.Hand),
             };
-            border.PointerPressed += (_, _) =>
+            border.PointerPressed += async (_, _) =>
             {
-                if (profile.Name == AppHost.CurrentProfileName)
+                if (_switching || profile.Name == AppHost.CurrentProfileName)
                     return;
                 if (_dirty)
                     SaveNow();
-                AppHost.SelectProfile(profile.Name);
+                _switching = true;
+                try
+                {
+                    await ProfileSwitcher.SwitchAsync(profile.Name, Window);
+                }
+                catch (Exception ex)
+                {
+                    if (Window is not null)
+                        await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
+                }
+                finally
+                {
+                    _switching = false;
+                    BuildProfileList();
+                }
             };
             _listHost.Children.Add(border);
         }

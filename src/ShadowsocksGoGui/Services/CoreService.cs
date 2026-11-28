@@ -251,7 +251,11 @@ public sealed class CoreService
             if (process.HasExited)
             {
                 var code = process.ExitCode;
-                lock (_gate) _process = null;
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_process, process))
+                        _process = null;
+                }
                 StateChanged?.Invoke(this, EventArgs.Empty);
                 return new CoreRunResult
                 {
@@ -274,7 +278,11 @@ public sealed class CoreService
         lock (_gate) p = _process;
         if (p is null || p.HasExited)
         {
-            lock (_gate) _process = null;
+            lock (_gate)
+            {
+                if (ReferenceEquals(_process, p))
+                    _process = null;
+            }
             return;
         }
 
@@ -291,7 +299,11 @@ public sealed class CoreService
         }
         finally
         {
-            lock (_gate) _process = null;
+            lock (_gate)
+            {
+                if (ReferenceEquals(_process, p))
+                    _process = null;
+            }
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }

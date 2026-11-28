@@ -87,6 +87,7 @@ public static class Strings
         ["ui.running"] = T("运行中", "Running"),
         ["ui.starting"] = T("启动中…", "Starting…"),
         ["ui.stopping"] = T("停止中…", "Stopping…"),
+        ["ui.switchingProfile"] = T("正在切换配置文件…", "Switching profile…"),
         ["ui.noApi"] = T("未启用 API", "API disabled"),
         ["ui.kindDomain"] = T("域名集", "Domain set"),
         ["ui.kindPrefix"] = T("前缀集", "Prefix set"),

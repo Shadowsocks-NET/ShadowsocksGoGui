@@ -43,6 +43,8 @@ public sealed class HomePage : UserControl, IDisposable
     private readonly DispatcherTimer _timer;
 
     private bool _updating;
+    private bool _switching;
+    private bool _starting;
     private bool _statsBusy;
     private CancellationTokenSource? _statsCts;
 
@@ -56,15 +58,14 @@ public sealed class HomePage : UserControl, IDisposable
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Clamp(AppHost.Settings.StatsRefreshSeconds, 1, 300)) };
         _timer.Tick += (_, _) => _ = RefreshStatsAsync(clear: false);
 
-        _profileCombo.SelectionChanged += (_, _) =>
+        _profileCombo.SelectionChanged += async (_, _) =>
         {
-            if (_updating)
+            if (_updating || _switching || _starting)
                 return;
             var name = _profileCombo.SelectedItem as string;
             if (name is null || name == AppHost.CurrentProfileName)
                 return;
-            AppHost.SaveCurrent();
-            AppHost.SelectProfile(name);
+            await SwitchProfileAsync(name);
         };
 
         var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,*") };
@@ -253,12 +254,27 @@ public sealed class HomePage : UserControl, IDisposable
     private void UpdateRunState()
     {
         var running = AppHost.Core.IsRunning;
-        _start.IsEnabled = !running && AppHost.CurrentProfileName is { Length: > 0 };
-        _stop.IsEnabled = running;
-        _status.Text = running
-            ? $"{Loc.T("ui.running")} · {Loc.T("home.pid")} {AppHost.Core.ProcessId}"
-            : Loc.T("ui.notRunning");
-        _status.Foreground = new SolidColorBrush(Color.Parse(running ? "#16A34A" : "#6B7280"));
+        var busy = _switching || _starting;
+        _start.IsEnabled = !busy && !running && AppHost.CurrentProfileName is { Length: > 0 };
+        _stop.IsEnabled = !busy && running;
+        _profileCombo.IsEnabled = !busy;
+        if (_switching)
+        {
+            _status.Text = Loc.T("ui.switchingProfile");
+            _status.Foreground = new SolidColorBrush(Color.Parse("#6B7280"));
+        }
+        else if (_starting)
+        {
+            _status.Text = Loc.T("ui.starting");
+            _status.Foreground = new SolidColorBrush(Color.Parse("#6B7280"));
+        }
+        else
+        {
+            _status.Text = running
+                ? $"{Loc.T("ui.running")} · {Loc.T("home.pid")} {AppHost.Core.ProcessId}"
+                : Loc.T("ui.notRunning");
+            _status.Foreground = new SolidColorBrush(Color.Parse(running ? "#16A34A" : "#6B7280"));
+        }
         if (running)
         {
             _timer.Start();
@@ -269,44 +285,69 @@ public sealed class HomePage : UserControl, IDisposable
         }
     }
 
+    private void SetStatus(string message, bool error = false)
+    {
+        _status.Text = message;
+        _status.Foreground = new SolidColorBrush(Color.Parse(error ? "#DC2626" : "#6B7280"));
+    }
+
+    private async Task SwitchProfileAsync(string name)
+    {
+        if (_switching)
+            return;
+
+        _switching = true;
+        UpdateRunState();
+        CoreStartOutcome? startOutcome = null;
+        try
+        {
+            var result = await ProfileSwitcher.SwitchAsync(name, Window, message => SetStatus(message));
+            if (result.WasRunning)
+                startOutcome = result.Start;
+        }
+        catch (Exception ex)
+        {
+            SetStatus(ex.Message, true);
+        }
+        finally
+        {
+            _switching = false;
+            UpdateRunState();
+            if (startOutcome is { Cancelled: true })
+                SetStatus(Loc.T("ui.notRunning"));
+            else if (startOutcome is { Started: false, Error: { Length: > 0 } error })
+                SetStatus(error, true);
+            _ = RefreshStatsAsync(clear: false);
+        }
+    }
+
     private async Task StartAsync()
     {
-        var name = AppHost.CurrentProfileName;
-        var cfg = AppHost.CurrentConfig;
-        if (name is null || cfg is null)
+        if (_starting || _switching)
             return;
 
-        AppHost.SaveCurrent();
-        var issues = ConfigValidator.Validate(cfg);
-        var errors = issues.Where(i => i.Severity == IssueSeverity.Error).ToList();
-        if (errors.Count > 0 && Window is not null)
-        {
-            var proceed = await Dialogs.ConfirmAsync(Window, Loc.T("profiles.validationTitle"),
-                Loc.F("home.profileNeedsAttention", errors.Count) + "\n\n" + string.Join("\n", errors.Take(5).Select(i => "• " + i.Message)),
-                "ui.startAnyway");
-            if (!proceed)
-                return;
-        }
-
-        var core = CoreService.LocateExecutable(AppHost.Settings);
-        if (core.Length == 0)
-        {
-            _status.Text = Loc.T("home.coreNotFound");
-            _status.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
-            return;
-        }
-
-        _status.Text = Loc.T("ui.starting");
-        var result = await AppHost.Core.StartAsync(core, ProfileStore.PathFor(name), AppHost.Settings.LogLevel);
-        if (!result.Success)
-        {
-            _status.Text = result.Message;
-            _status.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
-            if (Window is not null)
-                await Dialogs.InfoAsync(Window, Loc.T("ui.error"), result.Message, Loc.T("home.coreHint"));
-        }
+        _starting = true;
         UpdateRunState();
-        _ = RefreshStatsAsync(clear: false);
+        CoreStartOutcome? outcome = null;
+        try
+        {
+            outcome = await ProfileSwitcher.StartCurrentAsync(Window, message => SetStatus(message));
+        }
+        catch (Exception ex)
+        {
+            outcome = new CoreStartOutcome(false, Error: ex.Message);
+        }
+        finally
+        {
+            _starting = false;
+            UpdateRunState();
+            if (outcome is { Cancelled: true })
+                SetStatus(Loc.T("ui.notRunning"));
+            else if (outcome is { Started: false, Error: { Length: > 0 } error })
+                SetStatus(error, true);
+            if (outcome is { Started: true })
+                _ = RefreshStatsAsync(clear: false);
+        }
     }
 
     private async Task StopAsync()
