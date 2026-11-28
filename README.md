@@ -7,12 +7,26 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.3.0 更新
+
+- 全套升级到 **.NET 11**：`TargetFramework` 改为 `net11.0`，通过 `global.json` 锁定 SDK `11.0.100`；Avalonia 保持 `12.2.0`。
+- 新增 GitHub Actions 发布流水线：发布 Release 后自动构建 Windows、Linux、macOS 的 x64/arm64 自包含单文件。
+- Windows 同时提供 `.zip` 和供 GUI 自更新使用的 `.tar.zst`；Linux/macOS 提供 `.tar.gz`；自动生成 `SHA256SUMS.txt`。
+
 ## 下载
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.2.1-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.3.0-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
+
+v1.3.0 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+
+- Windows：`.zip` 和 `.tar.zst`
+- Linux / macOS：`.tar.gz`
+- 校验文件：`SHA256SUMS.txt`
+
+macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
 
 ## 功能
 
@@ -60,13 +74,15 @@ macOS/Linux 可用对应的 RID，例如 `osx-arm64`、`linux-x64`。
 
 ## 自动发布
 
-`.github/workflows/release.yml` 在 GitHub Release 发布后自动构建以下自包含单文件版本，并上传到该 Release：
+从 v1.3.0 起，`.github/workflows/release.yml` 在 GitHub Release 发布后自动构建以下自包含单文件版本，并上传到该 Release：
 
 - Windows x64 / arm64
 - Linux x64 / arm64
 - macOS x64 / arm64
 
 Windows 资产同时提供 `.zip` 和供 GUI 自更新使用的 `.tar.zst`；Linux/macOS 提供 `.tar.gz`。工作流会生成汇总的 `SHA256SUMS.txt`。macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
+
+Release tag 必须指向包含该工作流的提交，工作流会按 tag 去掉前缀 `v` 后覆盖 exe 的版本号。
 
 ## 核心程序
 
@@ -120,5 +136,6 @@ src/ShadowsocksGoGui/
 ## 说明
 
 - 这不是 ss-go 的官方项目，仅提供图形配置与运行管理。
+- Windows 版目前未做 Authenticode 签名，首次运行可能触发 SmartScreen；请只从官方 Release 下载，并核对 `SHA256SUMS.txt`。
 - 删除 profile、规则集或订阅前可在设置中开启确认弹窗。
 - 自动保存：配置文件在有效修改后短暂防抖保存；关闭窗口时也会保存当前 profile。
