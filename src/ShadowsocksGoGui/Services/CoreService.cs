@@ -1,0 +1,499 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Formats.Tar;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using ShadowsocksGoGui.Models;
+using ZstdSharp;
+
+namespace ShadowsocksGoGui.Services;
+
+public sealed class CoreRelease
+{
+    public string TagName { get; set; } = "";
+    public string HtmlUrl { get; set; } = "";
+    public string PublishedAt { get; set; } = "";
+    public List<CoreAsset> Assets { get; set; } = new();
+    public string? AssetName { get; set; }
+    public string? AssetUrl { get; set; }
+    public long AssetSize { get; set; }
+    public bool HasUpdate { get; set; }
+}
+
+public sealed class CoreAsset
+{
+    public string Name { get; set; } = "";
+    public string Url { get; set; } = "";
+    public long Size { get; set; }
+}
+
+public sealed class CoreRunResult
+{
+    public bool Success { get; init; }
+    public string Message { get; init; } = "";
+}
+
+/// <summary>Locates, runs and updates the shadowsocks-go core binary.</summary>
+public sealed class CoreService
+{
+    private readonly object _gate = new();
+    private Process? _process;
+    private readonly List<string> _log = new();
+    private const int MaxLogLines = 2000;
+
+    public event EventHandler<string>? LogLine;
+    public event EventHandler? StateChanged;
+
+    public IReadOnlyList<string> LogSnapshot()
+    {
+        lock (_gate) return _log.ToArray();
+    }
+
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_gate)
+                return _process is { HasExited: false };
+        }
+    }
+
+    public int? ProcessId
+    {
+        get
+        {
+            lock (_gate)
+                return _process is { HasExited: false } ? _process.Id : null;
+        }
+    }
+
+    public static string LocateExecutable(AppSettings settings)
+    {
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(settings.CorePath))
+            candidates.Add(settings.CorePath.Trim());
+        candidates.Add(AppPaths.BundledCorePath);
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, AppPaths.CoreExecutableName));
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, "core", AppPaths.CoreExecutableName));
+
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                if (File.Exists(candidate))
+                    return Path.GetFullPath(candidate);
+            }
+            catch
+            {
+            }
+        }
+
+        var pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                var p = Path.Combine(dir.Trim(), AppPaths.CoreExecutableName);
+                if (File.Exists(p))
+                    return p;
+            }
+            catch
+            {
+            }
+        }
+        return "";
+    }
+
+    public static async Task<string> GetVersionAsync(string exePath, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+            return "";
+        try
+        {
+            var psi = new ProcessStartInfo(exePath)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-version");
+
+            using var p = Process.Start(psi);
+            if (p is null)
+                return "";
+            var outputTask = p.StandardOutput.ReadToEndAsync(ct);
+            var errTask = p.StandardError.ReadToEndAsync(ct);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(6));
+            try
+            {
+                await p.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { p.Kill(true); } catch { }
+                return "";
+            }
+            var output = await outputTask;
+            var err = await errTask;
+            var text = string.IsNullOrWhiteSpace(output) ? err : output;
+            return text.Trim().Split('\n')[0].Trim();
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    public async Task<(bool Ok, string Output)> TestConfigAsync(string exePath, string configPath, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+            return (false, "shadowsocks-go executable not found.");
+        try
+        {
+            var psi = new ProcessStartInfo(exePath)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-confPath");
+            psi.ArgumentList.Add(configPath);
+            psi.ArgumentList.Add("-testConf");
+            psi.ArgumentList.Add("-zapConf");
+            psi.ArgumentList.Add("console-nocolor");
+
+            using var p = Process.Start(psi);
+            if (p is null)
+                return (false, "Failed to start process.");
+
+            var outputTask = p.StandardOutput.ReadToEndAsync(ct);
+            var errorTask = p.StandardError.ReadToEndAsync(ct);
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            try
+            {
+                await p.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { p.Kill(true); } catch { }
+                return (false, "Configuration test timed out.");
+            }
+
+            var output = await outputTask;
+            var error = await errorTask;
+            var text = (output + "\n" + error).Trim();
+            return (p.ExitCode == 0, text.Length == 0 ? $"exit code {p.ExitCode}" : text);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    public async Task<CoreRunResult> StartAsync(string exePath, string configPath, string logLevel, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+            return new CoreRunResult { Success = false, Message = "shadowsocks-go executable not found. Set its path in Settings." };
+        if (IsRunning)
+            return new CoreRunResult { Success = false, Message = "Already running." };
+
+        var psi = new ProcessStartInfo(exePath)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("-confPath");
+        psi.ArgumentList.Add(configPath);
+        psi.ArgumentList.Add("-zapConf");
+        psi.ArgumentList.Add("console-nocolor");
+        psi.ArgumentList.Add("-logLevel");
+        psi.ArgumentList.Add(string.IsNullOrWhiteSpace(logLevel) ? "info" : logLevel);
+
+        Process? process = null;
+        try
+        {
+            process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            process.OutputDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data); };
+            process.ErrorDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data); };
+            process.Exited += (_, _) =>
+            {
+                AppendLog($"[core] process exited (code {process.ExitCode})");
+                StateChanged?.Invoke(this, EventArgs.Empty);
+            };
+
+            if (!process.Start())
+                return new CoreRunResult { Success = false, Message = "Failed to start shadowsocks-go." };
+
+            lock (_gate)
+            {
+                _process = process;
+            }
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            AppendLog($"[gui] started {exePath} (pid {process.Id})");
+            StateChanged?.Invoke(this, EventArgs.Empty);
+
+            await Task.Delay(900, ct);
+            if (process.HasExited)
+            {
+                var code = process.ExitCode;
+                lock (_gate) _process = null;
+                StateChanged?.Invoke(this, EventArgs.Empty);
+                return new CoreRunResult
+                {
+                    Success = false,
+                    Message = $"shadowsocks-go exited immediately (code {code}). Check the log for details.",
+                };
+            }
+            return new CoreRunResult { Success = true, Message = "Running." };
+        }
+        catch (Exception ex)
+        {
+            try { process?.Kill(true); } catch { }
+            return new CoreRunResult { Success = false, Message = ex.Message };
+        }
+    }
+
+    public async Task StopAsync()
+    {
+        Process? p;
+        lock (_gate) p = _process;
+        if (p is null || p.HasExited)
+        {
+            lock (_gate) _process = null;
+            return;
+        }
+
+        try
+        {
+            AppendLog("[gui] stopping core");
+            p.Kill(true);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            try { await p.WaitForExitAsync(cts.Token); } catch { }
+        }
+        catch (Exception ex)
+        {
+            AppendLog("[gui] stop failed: " + ex.Message);
+        }
+        finally
+        {
+            lock (_gate) _process = null;
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public void ClearLog()
+    {
+        lock (_gate) _log.Clear();
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void AppendLog(string line)
+    {
+        var stamped = $"{DateTime.Now:HH:mm:ss} {line}";
+        lock (_gate)
+        {
+            _log.Add(stamped);
+            if (_log.Count > MaxLogLines)
+                _log.RemoveRange(0, _log.Count - MaxLogLines);
+        }
+        LogLine?.Invoke(this, stamped);
+    }
+
+    // -----------------------------------------------------------------------
+    // Updates
+    // -----------------------------------------------------------------------
+
+    public static string PlatformAssetSuffix()
+    {
+        var arch = RuntimeInformation.ProcessArchitecture;
+        if (OperatingSystem.IsWindows())
+            return arch == Architecture.Arm64 ? "windows-arm64.tar.zst" : "windows-x86-64-v2.tar.zst";
+        if (OperatingSystem.IsMacOS())
+            return arch == Architecture.Arm64 ? "macos-arm64.tar.zst" : "macos-x86-64-v3.tar.zst";
+        if (OperatingSystem.IsLinux())
+        {
+            if (arch == Architecture.Arm64) return "linux-arm64.tar.zst";
+            return IsMusl() ? "linux-x86-64-v2.tar.zst" : "linux-glibc-x86-64-v2.tar.zst";
+        }
+        return "";
+    }
+
+    private static bool IsMusl()
+    {
+        try
+        {
+            foreach (var dir in new[] { "/lib", "/usr/lib", "/usr/local/lib" })
+            {
+                if (!Directory.Exists(dir)) continue;
+                foreach (var f in Directory.EnumerateFiles(dir))
+                    if (Path.GetFileName(f).StartsWith("ld-musl-", StringComparison.Ordinal))
+                        return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public static async Task<CoreRelease?> CheckLatestReleaseAsync(string currentVersion, CancellationToken ct = default)
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/1.0");
+            var json = await http.GetStringAsync(
+                "https://api.github.com/repos/database64128/shadowsocks-go/releases/latest", ct);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            var release = new CoreRelease
+            {
+                TagName = root.GetProperty("tag_name").GetString() ?? "",
+                HtmlUrl = root.GetProperty("html_url").GetString() ?? "",
+                PublishedAt = root.GetProperty("published_at").GetString() ?? "",
+            };
+
+            if (root.TryGetProperty("assets", out var assets))
+            {
+                foreach (var a in assets.EnumerateArray())
+                {
+                    release.Assets.Add(new CoreAsset
+                    {
+                        Name = a.GetProperty("name").GetString() ?? "",
+                        Url = a.GetProperty("browser_download_url").GetString() ?? "",
+                        Size = a.GetProperty("size").GetInt64(),
+                    });
+                }
+            }
+
+            var suffix = PlatformAssetSuffix();
+            var match = release.Assets
+                .Where(a => a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(a => a.Name)
+                .FirstOrDefault();
+            if (match is not null)
+            {
+                release.AssetName = match.Name;
+                release.AssetUrl = match.Url;
+                release.AssetSize = match.Size;
+            }
+
+            release.HasUpdate = !string.IsNullOrEmpty(release.TagName) &&
+                !currentVersion.Contains(release.TagName.TrimStart('v'), StringComparison.OrdinalIgnoreCase);
+            return release;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<(bool Ok, string Message)> DownloadCoreAsync(
+        CoreRelease release,
+        IProgress<(long Received, long Total)>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(release.AssetUrl))
+            return (false, "No release asset matches this platform.");
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "ssgo-gui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var archivePath = Path.Combine(tempDir, "core.tar.zst");
+        var tarPath = Path.Combine(tempDir, "core.tar");
+
+        try
+        {
+            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
+            {
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/1.0");
+                using var response = await http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+                response.EnsureSuccessStatusCode();
+                var total = response.Content.Headers.ContentLength ?? release.AssetSize;
+                await using var source = await response.Content.ReadAsStreamAsync(ct);
+                await using var target = File.Create(archivePath);
+                var buffer = new byte[81920];
+                long received = 0;
+                while (true)
+                {
+                    var read = await source.ReadAsync(buffer, ct);
+                    if (read == 0) break;
+                    await target.WriteAsync(buffer.AsMemory(0, read), ct);
+                    received += read;
+                    progress?.Report((received, total));
+                }
+            }
+
+            await using (var compressed = File.OpenRead(archivePath))
+            await using (var decompressor = new DecompressionStream(compressed))
+            await using (var tarStream = File.Create(tarPath))
+            {
+                await decompressor.CopyToAsync(tarStream, ct);
+            }
+
+            string? coreEntry = null;
+            await using (var tar = File.OpenRead(tarPath))
+            using (var reader = new TarReader(tar))
+            {
+                TarEntry? entry;
+                while ((entry = await reader.GetNextEntryAsync(copyData: false, ct)) is not null)
+                {
+                    if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
+                        continue;
+                    var fileName = Path.GetFileName(entry.Name);
+                    var expected = OperatingSystem.IsWindows() ? "shadowsocks-go.exe" : "shadowsocks-go";
+                    if (!string.Equals(fileName, expected, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    coreEntry = Path.Combine(tempDir, fileName);
+                    await using var output = File.Create(coreEntry);
+                    if (entry.DataStream is not null)
+                        await entry.DataStream.CopyToAsync(output, ct);
+                    break;
+                }
+            }
+
+            if (coreEntry is null)
+                return (false, "The archive did not contain a shadowsocks-go executable.");
+
+            Directory.CreateDirectory(AppPaths.CoreDir);
+            var destination = Path.Combine(AppPaths.CoreDir, Path.GetFileName(coreEntry));
+            if (File.Exists(destination))
+                File.Delete(destination);
+            File.Move(coreEntry, destination);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(destination, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+
+            if (OperatingSystem.IsWindows() && !File.Exists(AppPaths.BundledCorePath))
+            {
+                // Keep the canonical name available even when the archive used a different suffix.
+                File.Copy(destination, AppPaths.BundledCorePath, true);
+            }
+
+            var version = await GetVersionAsync(destination, ct);
+            return (true, string.IsNullOrEmpty(version) ? $"Installed to {destination}" : version);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+}

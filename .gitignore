@@ -1,0 +1,67 @@
+# ---------------------------------------------------------------------------
+# Build output / generated artifacts (never commit)
+# ---------------------------------------------------------------------------
+bin/
+obj/
+artifacts/
+publish/
+dist/
+out/
+build/
+*.dll
+*.exe
+*.pdb
+*.deps.json
+*.runtimeconfig.json
+*.nuget.props
+*.nuget.targets
+*.cache
+
+# Avalonia / XAML generated
+*.g.cs
+*.g.i.cs
+Generated/
+
+# ---------------------------------------------------------------------------
+# Downloaded third-party binaries & reference sources
+# (shadowsocks-go core, SDK, release packages — re-downloaded by scripts)
+# ---------------------------------------------------------------------------
+downloads/
+third_party/
+vendor/
+dotnet/
+*.zip
+*.tar.gz
+*.7z
+shadowsocks-go-*/
+core/bin/
+
+# ---------------------------------------------------------------------------
+# IDE / editor
+# ---------------------------------------------------------------------------
+.vs/
+.vscode/
+.idea/
+*.swp
+*.swo
+*.sln.DotSettings.user
+*.user
+*.suo
+*.tmp
+
+# ---------------------------------------------------------------------------
+# Local runtime state produced while testing (configs, logs, caches)
+# ---------------------------------------------------------------------------
+*.log
+*.dmp
+logs/
+test-data/
+*.local.json
+appsettings.local.json
+
+# ---------------------------------------------------------------------------
+# OS junk
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini

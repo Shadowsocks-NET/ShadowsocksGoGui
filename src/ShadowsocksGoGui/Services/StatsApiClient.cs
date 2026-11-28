@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+using ShadowsocksGoGui.Models;
+
+namespace ShadowsocksGoGui.Services;
+
+public class TrafficStats
+{
+    [JsonPropertyName("downlinkPackets")] public ulong DownlinkPackets { get; set; }
+    [JsonPropertyName("downlinkBytes")] public ulong DownlinkBytes { get; set; }
+    [JsonPropertyName("uplinkPackets")] public ulong UplinkPackets { get; set; }
+    [JsonPropertyName("uplinkBytes")] public ulong UplinkBytes { get; set; }
+    [JsonPropertyName("tcpSessions")] public ulong TcpSessions { get; set; }
+    [JsonPropertyName("udpSessions")] public ulong UdpSessions { get; set; }
+
+    public ulong TotalBytes => DownlinkBytes + UplinkBytes;
+}
+
+public sealed class UserStats : TrafficStats
+{
+    [JsonPropertyName("username")] public string Username { get; set; } = "";
+}
+
+public sealed class ServerStats : TrafficStats
+{
+    [JsonPropertyName("users")] public List<UserStats> Users { get; set; } = new();
+}
+
+public sealed class ApiResult<T>
+{
+    public bool Ok { get; init; }
+    public string Error { get; init; } = "";
+    public T? Value { get; init; }
+
+    public static ApiResult<T> Success(T value) => new() { Ok = true, Value = value };
+    public static ApiResult<T> Fail(string error) => new() { Ok = false, Error = error };
+}
+
+/// <summary>Client for the shadowsocks-go management API (<c>/api/ssm/v1</c>).</summary>
+public static class StatsApiClient
+{
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        NumberHandling = JsonNumberHandling.AllowReadingFromString,
+    };
+
+    private static HttpClient CreateHttp()
+    {
+        var handler = new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
+        };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+    }
+
+    /// <summary>Returns the API base URL (scheme://host:port + optional secret path), or null when not configured.</summary>
+    public static string? GetBaseUrl(ApiConfig api)
+    {
+        if (!api.Enabled || api.Listeners.Count == 0)
+            return null;
+
+        var listener = api.Listeners[0];
+        var address = (listener.Address ?? "").Trim();
+        if (address.Length == 0)
+            return null;
+
+        var scheme = listener.EnableTls ? "https" : "http";
+        var (host, port) = SplitHostPort(address);
+        if (string.IsNullOrEmpty(host) || host is "0.0.0.0" or "::" or "*" or "[::]")
+            host = "127.0.0.1";
+        if (host.Contains('.') is false && host.Contains(':') && !host.StartsWith('['))
+            host = "[" + host + "]";
+
+        var secret = (api.SecretPath ?? "").Trim();
+        if (secret.Length > 0 && !secret.StartsWith('/'))
+            secret = "/" + secret;
+        secret = secret.TrimEnd('/');
+
+        return $"{scheme}://{host}:{port}{secret}";
+    }
+
+    private static (string Host, string Port) SplitHostPort(string address)
+    {
+        if (address.StartsWith(':'))
+            return ("127.0.0.1", address[1..]);
+        if (address.StartsWith('['))
+        {
+            var end = address.IndexOf(']');
+            if (end > 0 && address.Length > end + 1 && address[end + 1] == ':')
+                return (address[..(end + 1)], address[(end + 2)..]);
+            return (address, "80");
+        }
+
+        var lastColon = address.LastIndexOf(':');
+        if (lastColon <= 0)
+            return (address, "80");
+        return (address[..lastColon], address[(lastColon + 1)..]);
+    }
+
+    public static async Task<ApiResult<List<string>>> GetServerNamesAsync(ApiConfig api, CancellationToken ct = default)
+    {
+        var baseUrl = GetBaseUrl(api);
+        if (baseUrl is null)
+            return ApiResult<List<string>>.Fail("API is disabled or has no listener.");
+        try
+        {
+            using var http = CreateHttp();
+            var text = await http.GetStringAsync($"{baseUrl}/api/ssm/v1/servers", ct);
+            var names = JsonSerializer.Deserialize<List<string>>(text, Options) ?? new();
+            return ApiResult<List<string>>.Success(names);
+        }
+        catch (Exception ex)
+        {
+            return ApiResult<List<string>>.Fail(ex.Message);
+        }
+    }
+
+    public static async Task<ApiResult<ServerStats>> GetServerStatsAsync(
+        ApiConfig api, string serverName, bool clear = false, CancellationToken ct = default)
+    {
+        var baseUrl = GetBaseUrl(api);
+        if (baseUrl is null)
+            return ApiResult<ServerStats>.Fail("API is disabled or has no listener.");
+        try
+        {
+            using var http = CreateHttp();
+            var url = $"{baseUrl}/api/ssm/v1/servers/{Uri.EscapeDataString(serverName)}/stats" + (clear ? "?clear=true" : "");
+            var text = await http.GetStringAsync(url, ct);
+            var stats = JsonSerializer.Deserialize<ServerStats>(text, Options) ?? new ServerStats();
+            return ApiResult<ServerStats>.Success(stats);
+        }
+        catch (Exception ex)
+        {
+            return ApiResult<ServerStats>.Fail(ex.Message);
+        }
+    }
+
+    public static string FormatBytes(ulong bytes)
+    {
+        double v = bytes;
+        string[] units = { "B", "KB", "MB", "GB", "TB" };
+        var i = 0;
+        while (v >= 1024 && i < units.Length - 1)
+        {
+            v /= 1024;
+            i++;
+        }
+        return i == 0 ? $"{v:0} {units[i]}" : $"{v:0.##} {units[i]}";
+    }
+}

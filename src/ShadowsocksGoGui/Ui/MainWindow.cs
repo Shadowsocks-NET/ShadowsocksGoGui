@@ -1,0 +1,315 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using ShadowsocksGoGui.Localization;
+using ShadowsocksGoGui.Models;
+using ShadowsocksGoGui.Services;
+using ShadowsocksGoGui.Ui.Pages;
+
+namespace ShadowsocksGoGui.Ui;
+
+/// <summary>Shell window: header with core status and the five functional tabs.</summary>
+public sealed class MainWindow : Window
+{
+    private readonly TabControl _tabs = new();
+    private readonly TextBlock _coreStatus = UiKit.Text("", "caption", wrap: true);
+    private readonly TextBlock _appTitle;
+    private readonly TextBlock _appTagline;
+    private readonly Button _settingsLink;
+    private readonly Dictionary<int, Control> _pageCache = new();
+    private bool _rebuildPending;
+    private bool _versionBusy;
+
+    public MainWindow()
+    {
+        Diag.Log("MainWindow: start");
+        Title = Loc.T("app.title");
+        Width = 1240;
+        Height = 880;
+        MinWidth = 1000;
+        MinHeight = 680;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+        _appTitle = UiKit.Text(Loc.T("app.title"), null, size: 22);
+        _appTitle.FontWeight = FontWeight.Bold;
+        _appTagline = UiKit.Text(Loc.T("app.tagline"), "caption", wrap: true);
+        var titleStack = new StackPanel { Spacing = 2 };
+        titleStack.Children.Add(_appTitle);
+        titleStack.Children.Add(_appTagline);
+
+        var statusStack = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right };
+        statusStack.Children.Add(_coreStatus);
+        _settingsLink = UiKit.Button("tab.settings", () => _tabs.SelectedIndex = 4, "link");
+        statusStack.Children.Add(_settingsLink);
+
+        var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(titleStack, 0);
+        Grid.SetColumn(statusStack, 1);
+        headerGrid.Children.Add(titleStack);
+        headerGrid.Children.Add(statusStack);
+
+        var header = UiKit.Card(headerGrid, pad: 16);
+        header.Margin = new Thickness(0, 0, 0, 12);
+
+        _tabs.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _tabs.VerticalAlignment = VerticalAlignment.Stretch;
+        _tabs.SelectionChanged += (_, _) =>
+        {
+            var index = _tabs.SelectedIndex;
+            if (index < 0)
+                return;
+            EnsurePage(index);
+            Dispatcher.UIThread.Post(() =>
+            {
+                var current = _tabs.SelectedIndex;
+                if (current >= 0)
+                    ReleasePagesExcept(current);
+            }, DispatcherPriority.Background);
+        };
+
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Margin = new Thickness(18) };
+        Grid.SetRow(header, 0);
+        Grid.SetRow(_tabs, 1);
+        root.Children.Add(header);
+        root.Children.Add(_tabs);
+        Content = root;
+
+        BuildTabs(0);
+        Diag.Log("MainWindow: tabs built");
+
+        Loc.Changed += OnLanguageChanged;
+        AppHost.UiSettingsChanged += OnUiSettingsChanged;
+        AppHost.ProfileChanged += OnProfileChanged;
+        AppHost.Core.StateChanged += OnCoreStateChanged;
+        Opened += (_, _) =>
+        {
+            Diag.Log("MainWindow: opened");
+            FitToScreen();
+            _ = RefreshCoreStatusAsync();
+            _ = StartupUpdateCheckAsync();
+            _ = StartupSubscriptionCheckAsync();
+        };
+        Closing += (_, _) =>
+        {
+            AppHost.SaveCurrent();
+            DisposePages();
+        };
+        UpdateTitle();
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e) => ScheduleRebuild();
+
+    private void OnUiSettingsChanged(object? sender, EventArgs e) => ScheduleRebuild();
+
+    private void OnProfileChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            UpdateTitle();
+            _ = RefreshCoreStatusAsync();
+        });
+
+    private void OnCoreStateChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(() => _ = RefreshCoreStatusAsync());
+
+    private void ScheduleRebuild()
+    {
+        if (_rebuildPending)
+            return;
+        _rebuildPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _rebuildPending = false;
+            BuildTabs(Math.Max(0, _tabs.SelectedIndex));
+        });
+    }
+
+    private void BuildTabs(int selected)
+    {
+        DisposePages();
+        _tabs.Items.Clear();
+
+        AddTab("tab.home", "tab.home.desc", 0);
+        AddTab("tab.profiles", "tab.profiles.desc", 1);
+        AddTab("tab.rules", "tab.rules.desc", 2);
+        AddTab("tab.subs", "tab.subs.desc", 3);
+        AddTab("tab.settings", "tab.settings.desc", 4);
+
+        _tabs.SelectedIndex = Math.Clamp(selected, 0, _tabs.Items.Count - 1);
+        EnsurePage(_tabs.SelectedIndex);
+        _appTitle.Text = Loc.T("app.title");
+        _appTagline.Text = Loc.T("app.tagline");
+        _settingsLink.Content = Loc.T("tab.settings");
+        Title = Loc.T("app.title");
+        UpdateTitle();
+    }
+
+    private void EnsurePage(int index)
+    {
+        if (index < 0 || index >= _tabs.Items.Count || _pageCache.ContainsKey(index))
+            return;
+        Control page;
+        try
+        {
+            Diag.Log($"MainWindow: creating page {index}");
+            page = index switch
+            {
+                0 => new HomePage(),
+                1 => new ProfilesPage(),
+                2 => new RuleSetsPage(),
+                3 => new SubscriptionsPage(),
+                _ => new SettingsPage(),
+            };
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception($"Build page {index}", ex);
+            page = UiKit.Card(new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    UiKit.Key("ui.error", "sectionTitle"),
+                    UiKit.Text(ex.Message, "caption", wrap: true),
+                    UiKit.Text(ex.ToString(), "mono", wrap: true),
+                },
+            });
+        }
+        _pageCache[index] = page;
+        if (_tabs.Items[index] is TabItem tab)
+            tab.Content = page;
+        Diag.Log($"MainWindow: page {index} ready");
+    }
+
+    private void ReleasePagesExcept(int keep)
+    {
+        foreach (var index in _pageCache.Keys.ToList())
+        {
+            if (index == keep)
+                continue;
+            var page = _pageCache[index];
+            if (index < _tabs.Items.Count && _tabs.Items[index] is TabItem tab)
+                tab.Content = null;
+            if (page is IDisposable disposable)
+            {
+                try { disposable.Dispose(); }
+                catch { }
+            }
+            _pageCache.Remove(index);
+            Diag.Log($"MainWindow: released page {index}");
+        }
+    }
+
+    private void FitToScreen()
+    {
+        try
+        {
+            var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+            if (screen is null)
+                return;
+            var area = screen.WorkingArea;
+            var scale = screen.Scaling <= 0 ? 1.0 : screen.Scaling;
+            Diag.Log($"FitToScreen: area={area.Width}x{area.Height} scaling={screen.Scaling} window={Width}x{Height}");
+            var maxWidth = area.Width / scale - 24;
+            var maxHeight = area.Height / scale - 24;
+            Width = Math.Min(Width, maxWidth);
+            Height = Math.Min(Height, maxHeight);
+            Diag.Log($"FitToScreen: new={Width}x{Height}");
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("FitToScreen", ex);
+        }
+    }
+
+    private void AddTab(string titleKey, string descKey, int index)
+    {
+        var header = new TextBlock { Text = Loc.T(titleKey), VerticalAlignment = VerticalAlignment.Center };
+        ToolTip.SetTip(header, Loc.T(descKey));
+        _tabs.Items.Add(new TabItem { Header = header, Tag = index });
+    }
+
+    private void UpdateTitle()
+    {
+        Title = AppHost.CurrentProfileName is { Length: > 0 } name
+            ? $"{Loc.T("app.title")} — {name}"
+            : Loc.T("app.title");
+    }
+
+    private void DisposePages()
+    {
+        foreach (var page in _pageCache.Values)
+        {
+            if (page is IDisposable disposable)
+            {
+                try { disposable.Dispose(); }
+                catch { }
+            }
+        }
+        _pageCache.Clear();
+    }
+
+    private async Task RefreshCoreStatusAsync()
+    {
+        if (_versionBusy)
+            return;
+        _versionBusy = true;
+        try
+        {
+            var core = CoreService.LocateExecutable(AppHost.Settings);
+            if (core.Length == 0)
+            {
+                _coreStatus.Text = Loc.T("home.coreNotFound");
+                _coreStatus.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+                return;
+            }
+            var version = await CoreService.GetVersionAsync(core);
+            var running = AppHost.Core.IsRunning;
+            _coreStatus.Text = (version.Length > 0 ? version : "shadowsocks-go") +
+                               (running ? " · " + Loc.T("ui.running") : "");
+            _coreStatus.Foreground = new SolidColorBrush(Color.Parse(running ? "#16A34A" : "#6B7280"));
+        }
+        finally
+        {
+            _versionBusy = false;
+        }
+    }
+
+    private async Task StartupUpdateCheckAsync()
+    {
+        if (!AppHost.Settings.AutoCheckCoreUpdates)
+            return;
+        try
+        {
+            var core = CoreService.LocateExecutable(AppHost.Settings);
+            var version = core.Length > 0 ? await CoreService.GetVersionAsync(core) : "";
+            var release = await CoreService.CheckLatestReleaseAsync(version);
+            if (release is null || !release.HasUpdate)
+                return;
+            if (AppHost.Settings.AutoDownloadCoreUpdates && release.AssetUrl is not null)
+            {
+                await AppHost.Core.DownloadCoreAsync(release);
+                await RefreshCoreStatusAsync();
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task StartupSubscriptionCheckAsync()
+    {
+        if (!AppHost.Settings.CheckSubscriptionUpdatesOnStartup)
+            return;
+        foreach (var sub in SubscriptionService.All().ToArray())
+        {
+            try { await SubscriptionService.UpdateAsync(sub); }
+            catch { }
+        }
+    }
+}

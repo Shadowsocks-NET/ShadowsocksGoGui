@@ -1,0 +1,428 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using ShadowsocksGoGui.Localization;
+using ShadowsocksGoGui.Services;
+
+namespace ShadowsocksGoGui.Ui.Pages;
+
+/// <summary>GUI-only preferences: core location and updates, language, theme, data folders.</summary>
+public sealed class SettingsPage : UserControl, IDisposable
+{
+    private readonly TextBox _corePath = new() { Classes = { "field" } };
+    private readonly TextBlock _versionText = UiKit.Text("", "caption", wrap: true);
+    private readonly TextBlock _updateText = UiKit.Text("", "caption", wrap: true);
+    private readonly Button _download;
+    private readonly ComboBox _language = new() { Classes = { "field" } };
+    private readonly ComboBox _theme = new() { Classes = { "field" } };
+    private readonly ComboBox _logLevel = new() { Classes = { "field" } };
+    private readonly ComboBox _refresh = new() { Classes = { "field" } };
+    private readonly CheckBox _inlineHelp = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _confirmDelete = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _autoCheck = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _autoDownload = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _checkSubs = new() { Classes = { "field" }, Content = "" };
+    private CoreRelease? _release;
+    private bool _loading = true;
+
+    public SettingsPage()
+    {
+        _download = UiKit.Button("settings.downloadCore", () => _ = DownloadCoreAsync(), "ghost");
+        _download.IsEnabled = false;
+
+        var coreCard = BuildCoreCard();
+        var appearance = BuildAppearanceCard();
+        var runtime = BuildRuntimeCard();
+        var data = BuildDataCard();
+        var about = BuildAboutCard();
+
+        var middle = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
+        Grid.SetColumn(appearance, 0);
+        Grid.SetColumn(runtime, 1);
+        appearance.Margin = new Thickness(0, 0, 12, 12);
+        middle.Children.Add(appearance);
+        middle.Children.Add(runtime);
+
+        var lower = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
+        Grid.SetColumn(data, 0);
+        Grid.SetColumn(about, 1);
+        data.Margin = new Thickness(0, 0, 12, 12);
+        lower.Children.Add(data);
+        lower.Children.Add(about);
+
+        var root = new StackPanel { Spacing = 0 };
+        root.Children.Add(UiKit.PageHeader("settings.title", "settings.subtitle"));
+        root.Children.Add(coreCard);
+        root.Children.Add(middle);
+        root.Children.Add(lower);
+        Content = new ScrollViewer
+        {
+            Content = root,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Padding = new Thickness(0, 0, 8, 0),
+        };
+
+        LoadSettings();
+        _loading = false;
+        _ = RefreshVersionAsync();
+    }
+
+
+    private Window? Window => TopLevel.GetTopLevel(this) as Window;
+
+    private void LoadSettings()
+    {
+        var s = AppHost.Settings;
+        _corePath.Text = s.CorePath;
+        _autoCheck.IsChecked = s.AutoCheckCoreUpdates;
+        _autoDownload.IsChecked = s.AutoDownloadCoreUpdates;
+        _inlineHelp.IsChecked = s.ShowInlineHelp;
+        _confirmDelete.IsChecked = s.ConfirmDestructiveActions;
+        _checkSubs.IsChecked = s.CheckSubscriptionUpdatesOnStartup;
+
+        _language.Items.Clear();
+        foreach (var lang in Loc.Languages)
+            _language.Items.Add(new ComboBoxItem { Content = Loc.LanguageName(lang), Tag = lang });
+        SelectByTag(_language, s.Language);
+
+        _theme.Items.Clear();
+        foreach (var key in new[] { "system", "light", "dark" })
+            _theme.Items.Add(new ComboBoxItem { Content = Loc.T("choice.theme." + key), Tag = key });
+        SelectByTag(_theme, s.Theme);
+
+        _logLevel.Items.Clear();
+        foreach (var level in new[] { "debug", "info", "warn", "error" })
+            _logLevel.Items.Add(level);
+        _logLevel.SelectedItem = s.LogLevel;
+
+        _refresh.Items.Clear();
+        foreach (var seconds in new[] { 2, 3, 5, 10, 15, 30, 60 })
+            _refresh.Items.Add(new ComboBoxItem { Content = $"{seconds} {Loc.T("ui.seconds")}", Tag = seconds });
+        SelectByTag(_refresh, s.StatsRefreshSeconds);
+    }
+
+    private static void SelectByTag(ComboBox combo, object tag)
+    {
+        for (var i = 0; i < combo.ItemCount; i++)
+        {
+            if (combo.Items[i] is ComboBoxItem item && Equals(item.Tag, tag))
+            {
+                combo.SelectedIndex = i;
+                return;
+            }
+        }
+    }
+
+    private Control BuildCoreCard()
+    {
+        var browse = UiKit.Button("ui.browse", () => _ = BrowseCoreAsync(), "ghost");
+        var detect = UiKit.Button("settings.checkNow", () => _ = DetectAsync(), "ghost");
+        var pathRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        Grid.SetColumn(_corePath, 0);
+        Grid.SetColumn(browse, 1);
+        Grid.SetColumn(detect, 2);
+        browse.Margin = new Thickness(6, 0, 0, 0);
+        detect.Margin = new Thickness(6, 0, 0, 0);
+        pathRow.Children.Add(_corePath);
+        pathRow.Children.Add(browse);
+        pathRow.Children.Add(detect);
+
+        _corePath.TextChanged += (_, _) =>
+        {
+            if (_loading)
+                return;
+            AppHost.Settings.CorePath = _corePath.Text ?? "";
+            _ = RefreshVersionAsync();
+        };
+
+        _autoCheck.IsCheckedChanged += (_, _) =>
+        {
+            if (!_loading)
+                AppHost.Settings.AutoCheckCoreUpdates = _autoCheck.IsChecked == true;
+        };
+        _autoDownload.IsCheckedChanged += (_, _) =>
+        {
+            if (!_loading)
+                AppHost.Settings.AutoDownloadCoreUpdates = _autoDownload.IsChecked == true;
+        };
+
+        var checks = new StackPanel { Spacing = 2 };
+        checks.Children.Add(Line(Loc.T("settings.autoCheck"), _autoCheck));
+        checks.Children.Add(Line(Loc.T("settings.autoDownload"), _autoDownload));
+
+        var updateRow = new WrapPanel();
+        updateRow.Children.Add(Pad(UiKit.Button("settings.checkNow", () => _ = CheckUpdateAsync(), "ghost")));
+        updateRow.Children.Add(Pad(_download));
+
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(UiKit.SectionHeader("settings.core", "settings.corePathHint"));
+        body.Children.Add(UiKit.Text(Loc.T("settings.corePath"), "fieldLabel"));
+        body.Children.Add(pathRow);
+        body.Children.Add(_versionText);
+        body.Children.Add(checks);
+        body.Children.Add(updateRow);
+        body.Children.Add(_updateText);
+        body.Children.Add(UiKit.Caption(Loc.T("settings.coreSource")));
+
+        return UiKit.Card(body);
+    }
+
+    private static Control Pad(Control c)
+    {
+        c.Margin = new Thickness(0, 0, 8, 4);
+        return c;
+    }
+
+    private static Control Line(string label, CheckBox check)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        check.Content = label;
+        row.Children.Add(check);
+        return row;
+    }
+
+    private Control BuildAppearanceCard()
+    {
+        _language.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _language.SelectedItem is not ComboBoxItem item || item.Tag is not string lang)
+                return;
+            AppHost.ApplyLanguage(lang);
+        };
+        _theme.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _theme.SelectedItem is not ComboBoxItem item || item.Tag is not string theme)
+                return;
+            AppHost.Settings.Theme = theme;
+            AppHost.ApplyTheme();
+        };
+        _inlineHelp.IsCheckedChanged += (_, _) =>
+        {
+            if (_loading)
+                return;
+            AppHost.Settings.ShowInlineHelp = _inlineHelp.IsChecked == true;
+            AppHost.RaiseUiSettingsChanged();
+        };
+
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(UiKit.SectionHeader("settings.appearance"));
+        body.Children.Add(UiKit.Text(Loc.T("settings.language"), "fieldLabel"));
+        body.Children.Add(_language);
+        body.Children.Add(UiKit.Caption(Loc.T("settings.languageHint")));
+        body.Children.Add(UiKit.Text(Loc.T("settings.theme"), "fieldLabel"));
+        body.Children.Add(_theme);
+        body.Children.Add(Line(Loc.T("settings.inlineHelp"), _inlineHelp));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.inlineHelpHint")));
+        return UiKit.Card(body);
+    }
+
+    private Control BuildRuntimeCard()
+    {
+        _logLevel.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _logLevel.SelectedItem is not string level)
+                return;
+            AppHost.Settings.LogLevel = level;
+        };
+        _refresh.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _refresh.SelectedItem is not ComboBoxItem item || item.Tag is not int seconds)
+                return;
+            AppHost.Settings.StatsRefreshSeconds = seconds;
+        };
+        _confirmDelete.IsCheckedChanged += (_, _) =>
+        {
+            if (!_loading)
+                AppHost.Settings.ConfirmDestructiveActions = _confirmDelete.IsChecked == true;
+        };
+        _checkSubs.IsCheckedChanged += (_, _) =>
+        {
+            if (!_loading)
+                AppHost.Settings.CheckSubscriptionUpdatesOnStartup = _checkSubs.IsChecked == true;
+        };
+
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(UiKit.SectionHeader("settings.runtime"));
+        body.Children.Add(UiKit.Text(Loc.T("settings.logLevel"), "fieldLabel"));
+        body.Children.Add(_logLevel);
+        body.Children.Add(UiKit.Text(Loc.T("settings.statsRefresh"), "fieldLabel"));
+        body.Children.Add(_refresh);
+        body.Children.Add(Line(Loc.T("settings.confirmDelete"), _confirmDelete));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.confirmDeleteHint")));
+        body.Children.Add(Line(Loc.T("settings.subStartupCheck"), _checkSubs));
+        return UiKit.Card(body);
+    }
+
+    private Control BuildDataCard()
+    {
+        var body = new StackPanel { Spacing = 6 };
+        body.Children.Add(UiKit.SectionHeader("settings.data"));
+        foreach (var (labelKey, path) in new[]
+                 {
+                     ("settings.dataDir", AppPaths.DataRoot),
+                     ("settings.profilesDir", AppPaths.ProfilesDir),
+                     ("settings.rulesDir", AppPaths.RulesDir),
+                     ("settings.subsDir", AppPaths.SubscriptionsDir),
+                     ("settings.logsDir", AppPaths.LogsDir),
+                 })
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var text = new StackPanel { Spacing = 1 };
+            text.Children.Add(UiKit.Text(Loc.T(labelKey), "fieldLabel"));
+            var pathText = UiKit.Text(path, "caption", wrap: true);
+            pathText.Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand);
+            pathText.PointerPressed += (_, _) => AppHost.OpenInExplorer(path);
+            text.Children.Add(pathText);
+            Grid.SetColumn(text, 0);
+            var open = UiKit.Button("ui.openFolder", () => AppHost.OpenInExplorer(path), "link");
+            Grid.SetColumn(open, 1);
+            row.Children.Add(text);
+            row.Children.Add(open);
+            body.Children.Add(row);
+        }
+        return UiKit.Card(body);
+    }
+
+    private Control BuildAboutCard()
+    {
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(UiKit.SectionHeader("settings.about"));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.aboutText")));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.license")));
+        body.Children.Add(UiKit.Link("github.com/database64128/shadowsocks-go", () => OpenUrl("https://github.com/database64128/shadowsocks-go")));
+        return UiKit.Card(body);
+    }
+
+    // -----------------------------------------------------------------------
+    // Core
+    // -----------------------------------------------------------------------
+
+    private async Task BrowseCoreAsync()
+    {
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is null)
+            return;
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.T("settings.corePath"),
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("Executable") { Patterns = OperatingSystem.IsWindows() ? new[] { "*.exe" } : new[] { "*" } },
+            },
+        });
+        if (files.Count == 0)
+            return;
+        _corePath.Text = files[0].TryGetLocalPath() ?? files[0].Path.ToString();
+    }
+
+    private async Task DetectAsync()
+    {
+        var found = CoreService.LocateExecutable(AppHost.Settings);
+        if (found.Length == 0)
+        {
+            if (Window is not null)
+                await Dialogs.InfoAsync(Window, Loc.T("settings.coreMissing"), Loc.T("home.coreHint"));
+            return;
+        }
+        _corePath.Text = found;
+        await RefreshVersionAsync();
+    }
+
+    private async Task RefreshVersionAsync()
+    {
+        var core = CoreService.LocateExecutable(AppHost.Settings);
+        if (core.Length == 0)
+        {
+            _versionText.Text = Loc.T("settings.coreMissing");
+            _versionText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+            return;
+        }
+        _versionText.Text = Loc.T("settings.detecting");
+        _versionText.Foreground = new SolidColorBrush(UiKit.SecondaryColor);
+        var version = await CoreService.GetVersionAsync(core);
+        _versionText.Text = version.Length == 0
+            ? Loc.F("settings.coreVersion") + ": ?"
+            : Loc.F("settings.coreVersion") + ": " + version;
+        _versionText.Foreground = new SolidColorBrush(Color.Parse(version.Length == 0 ? "#D97706" : "#16A34A"));
+    }
+
+    private async Task CheckUpdateAsync()
+    {
+        var core = CoreService.LocateExecutable(AppHost.Settings);
+        var version = core.Length > 0 ? await CoreService.GetVersionAsync(core) : "";
+        _updateText.Text = Loc.T("ui.loading");
+        _updateText.Foreground = new SolidColorBrush(UiKit.SecondaryColor);
+        _release = await CoreService.CheckLatestReleaseAsync(version);
+        if (_release is null)
+        {
+            _updateText.Text = Loc.F("settings.updateFailed", "GitHub API request failed");
+            _updateText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+            _download.IsEnabled = false;
+            return;
+        }
+
+        var details = Loc.F("settings.latestVersion") + ": " + _release.TagName +
+                      (_release.AssetName is { } an ? " · " + an : "");
+        if (_release.HasUpdate)
+        {
+            _updateText.Text = Loc.F("settings.updateAvailable", _release.TagName) + "\n" + details;
+            _updateText.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+            _download.IsEnabled = _release.AssetUrl is not null;
+        }
+        else
+        {
+            _updateText.Text = Loc.T("settings.upToDate") + "\n" + details;
+            _updateText.Foreground = new SolidColorBrush(Color.Parse("#16A34A"));
+            _download.IsEnabled = _release.AssetUrl is not null; // allow reinstalling
+        }
+    }
+
+    private async Task DownloadCoreAsync()
+    {
+        if (_release is null)
+        {
+            await CheckUpdateAsync();
+            if (_release is null)
+                return;
+        }
+        _download.IsEnabled = false;
+        var (ok, message) = await AppHost.Core.DownloadCoreAsync(_release, new Progress<(long, long)>(p =>
+        {
+            var pct = p.Item2 > 0 ? (int)(p.Item1 * 100 / p.Item2) : 0;
+            _updateText.Text = Loc.F("ui.downloading", pct);
+        }));
+        _updateText.Text = ok ? Loc.F("settings.updateDone", message) : Loc.F("settings.updateFailed", message);
+        _updateText.Foreground = new SolidColorBrush(Color.Parse(ok ? "#16A34A" : "#DC2626"));
+        _download.IsEnabled = true;
+        await RefreshVersionAsync();
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            else if (OperatingSystem.IsMacOS())
+                Process.Start("open", url);
+            else
+                Process.Start("xdg-open", url);
+        }
+        catch
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+    }
+}
