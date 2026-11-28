@@ -7,6 +7,13 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## 下载
+
+Windows x64 自包含单文件版可从
+[GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
+`ShadowsocksGoGui-v1.0.0-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 10。
+`tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
+
 ## 功能
 
 - **概览 / Home**：选择并启动/停止当前配置文件，查看服务器、客户端、路由和 API 监听器概况；
