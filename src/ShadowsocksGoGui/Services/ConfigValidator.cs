@@ -38,7 +38,11 @@ public sealed class ValidationIssue
 /// </summary>
 public static class ConfigValidator
 {
-    public static List<ValidationIssue> Validate(ConfigFile cfg)
+    /// <param name="configDirectory">
+    /// Directory the profile lives in. Relative paths inside a profile are resolved against it,
+    /// matching how shadowsocks-go resolves them, instead of the GUI's current directory.
+    /// </param>
+    public static List<ValidationIssue> Validate(ConfigFile cfg, string? configDirectory = null)
     {
         var issues = new List<ValidationIssue>();
         void Err(string key, string path, params object?[] args) =>
@@ -260,10 +264,10 @@ public static class ConfigValidator
                 continue;
             }
             if (!domainSetNames.Add(ds.Name))
-                Err("v.routeMissingDomainSet", "router.domainSets", ds.Name);
+                Err("v.dupDomainSet", "router.domainSets", ds.Name);
             if (ds.Type is not ("" or "text" or "gob"))
-                Err("v.badPaddingPolicy", "router.domainSets", ds.Type);
-            WarnIfFileMissing(ds.Path, "router.domainSets", ds.Name, Warn);
+                Err("v.badSetType", "router.domainSets", ds.Name, ds.Type);
+            WarnIfFileMissing(ds.Path, "router.domainSets", ds.Name, configDirectory, Warn);
         }
         foreach (var ps in cfg.Router.PrefixSets)
         {
@@ -273,13 +277,13 @@ public static class ConfigValidator
                 continue;
             }
             if (!prefixSetNames.Add(ps.Name))
-                Err("v.routeMissingPrefixSet", "router.prefixSets", ps.Name);
-            WarnIfFileMissing(ps.Path, "router.prefixSets", ps.Name, Warn);
+                Err("v.dupPrefixSet", "router.prefixSets", ps.Name);
+            WarnIfFileMissing(ps.Path, "router.prefixSets", ps.Name, configDirectory, Warn);
         }
 
         var allClients = clientNames.Concat(groupNames).ToHashSet(StringComparer.Ordinal);
-        CheckDefaultClient(cfg.Router.DefaultTcpClientName, "router.defaultTcpClientName", "TCP", allClients, Err, Warn);
-        CheckDefaultClient(cfg.Router.DefaultUdpClientName, "router.defaultUdpClientName", "UDP", allClients, Err, Warn);
+        CheckDefaultClient(cfg.Router.DefaultTcpClientName, "router.defaultTcpClientName", "TCP", allClients, Err);
+        CheckDefaultClient(cfg.Router.DefaultUdpClientName, "router.defaultUdpClientName", "UDP", allClients, Err);
 
         var geoNeeded = false;
         var hasResolver = cfg.Dns.Count > 0;
@@ -376,8 +380,8 @@ public static class ConfigValidator
                     Err("v.certPathEmpty", "certs.certLists", cl.Name);
                 else
                 {
-                    WarnIfPathMissing(cert.CertPath, "certs", Warn);
-                    WarnIfPathMissing(cert.KeyPath, "certs", Warn);
+                    WarnIfPathMissing(cert.CertPath, "certs", configDirectory, Warn);
+                    WarnIfPathMissing(cert.KeyPath, "certs", configDirectory, Warn);
                 }
             }
         }
@@ -420,14 +424,14 @@ public static class ConfigValidator
     }
 
     private static void CheckDefaultClient(string value, string path, string network, HashSet<string> clients,
-        Action<string, string, object?[]> err, Action<string, string, object?[]> warn)
+        Action<string, string, object?[]> err)
     {
         if (value.Length == 0)
             return;
         if (value == "reject")
             return;
         if (!clients.Contains(value))
-            err("v.routeUnknownClient", path, new object?[] { path, value });
+            err("v.defaultClientUnknown", path, new object?[] { network, value });
     }
 
     private static bool LooksLikeHostPort(string value)
@@ -486,7 +490,24 @@ public static class ConfigValidator
         return bits >= 0 && bits <= max;
     }
 
-    private static void WarnIfFileMissing(string path, string location, string name, Action<string, string, object?[]> warn)
+    private static string ResolveConfigPath(string path, string? configDirectory)
+    {
+        if (Path.IsPathRooted(path))
+            return path;
+
+        var baseDir = configDirectory is { Length: > 0 } ? configDirectory : Environment.CurrentDirectory;
+        try
+        {
+            return Path.GetFullPath(Path.Combine(baseDir, path));
+        }
+        catch
+        {
+            return path;
+        }
+    }
+
+    private static void WarnIfFileMissing(string path, string location, string name, string? configDirectory,
+        Action<string, string, object?[]> warn)
     {
         var kind = location.Contains("prefix", StringComparison.OrdinalIgnoreCase) ? "prefix" : "domain";
         if (string.IsNullOrWhiteSpace(path))
@@ -494,17 +515,16 @@ public static class ConfigValidator
             warn("v.setFileMissing", location, new object?[] { Localization.Loc.Kind(kind), name, "(empty)" });
             return;
         }
-        var full = Path.IsPathRooted(path) ? path : Path.Combine(Environment.CurrentDirectory, path);
-        if (!File.Exists(full))
+        if (!File.Exists(ResolveConfigPath(path, configDirectory)))
             warn("v.setFileMissing", location, new object?[] { Localization.Loc.Kind(kind), name, path });
     }
 
-    private static void WarnIfPathMissing(string path, string location, Action<string, string, object?[]> warn)
+    private static void WarnIfPathMissing(string path, string location, string? configDirectory,
+        Action<string, string, object?[]> warn)
     {
         if (string.IsNullOrWhiteSpace(path))
             return;
-        var full = Path.IsPathRooted(path) ? path : Path.Combine(Environment.CurrentDirectory, path);
-        if (!File.Exists(full))
+        if (!File.Exists(ResolveConfigPath(path, configDirectory)))
             warn("v.fileMissing", location, new object?[] { path });
     }
 }
