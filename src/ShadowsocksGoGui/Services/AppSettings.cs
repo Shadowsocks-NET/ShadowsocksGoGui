@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace ShadowsocksGoGui.Services;
@@ -50,9 +51,10 @@ public sealed class AppSettings : ObservableObject
 public static class AppSettingsStore
 {
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+    private static readonly object Gate = new();
     private static AppSettings? _current;
     private static string? _pending;
-    private static readonly object Gate = new();
+    private static System.Threading.Timer? _timer;
 
     public static AppSettings Load()
     {
@@ -87,47 +89,59 @@ public static class AppSettingsStore
             : "en";
     }
 
-    public static void Save(AppSettings settings)
+    /// <summary>
+    /// Coalesces the many property changes produced while editing settings into a single write.
+    /// The snapshot is serialized on the calling (UI) thread so the timer thread only sees text.
+    /// </summary>
+    public static void RequestSave()
     {
+        var current = _current;
+        if (current is null)
+            return;
+
+        string json;
         try
         {
-            AppPaths.EnsureCreated();
-            var text = JsonSerializer.Serialize(settings, Options);
-            File.WriteAllText(AppPaths.SettingsFile, text);
+            json = JsonSerializer.Serialize(current, Options);
         }
-        catch
+        catch (Exception ex)
         {
-            // Settings persistence must never crash the UI.
+            Diag.Exception("AppSettingsStore.Serialize", ex);
+            return;
+        }
+
+        lock (Gate)
+        {
+            _pending = json;
+            _timer ??= new System.Threading.Timer(_ => Flush(), null,
+                Timeout.Infinite, Timeout.Infinite);
+            _timer.Change(600, Timeout.Infinite);
         }
     }
 
-    /// <summary>Coalesces the many property changes produced while editing settings into one write.</summary>
-    public static void RequestSave()
+    /// <summary>Writes any pending change immediately. Called from the shutdown path.</summary>
+    public static void Flush()
     {
-        if (_current is null)
-            return;
+        string? json;
         lock (Gate)
         {
-            _pending = JsonSerializer.Serialize(_current, Options);
+            json = _pending;
+            _pending = null;
+            _timer?.Change(Timeout.Infinite, Timeout.Infinite);
         }
-        _ = System.Threading.Tasks.Task.Run(async () =>
+
+        if (json is null)
+            return;
+
+        try
         {
-            await System.Threading.Tasks.Task.Delay(600);
-            string? text;
-            lock (Gate)
-            {
-                text = _pending;
-                _pending = null;
-            }
-            if (text is null)
-                return;
-            try
-            {
-                File.WriteAllText(AppPaths.SettingsFile, text);
-            }
-            catch
-            {
-            }
-        });
+            AppPaths.EnsureCreated();
+            AtomicFile.WriteAllText(AppPaths.SettingsFile, json);
+            AppPaths.RestrictFile(AppPaths.SettingsFile);
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("AppSettingsStore.Flush", ex);
+        }
     }
 }
