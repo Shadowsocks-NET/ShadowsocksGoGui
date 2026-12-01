@@ -52,12 +52,21 @@ public static class StatsApiClient
 
     private static HttpClient CreateHttp()
     {
-        var handler = new HttpClientHandler
+        var handler = new HttpClientHandler();
+        handler.ServerCertificateCustomValidationCallback = (request, _, _, errors) =>
         {
-            ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
+            if (errors == System.Net.Security.SslPolicyErrors.None)
+                return true;
+
+            // shadowsocks-go 的 API 常见自签证书，但只在本机回环地址上放行。
+            // 指向远端主机的 API 仍走系统默认校验，避免被中间人劫持统计接口。
+            return request.RequestUri is { IsLoopback: true };
         };
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
     }
+
+    // 每 5 秒轮询一次，复用同一个客户端；否则每次都会新建 handler 和连接池。
+    private static readonly HttpClient Http = CreateHttp();
 
     /// <summary>Returns the API base URL (scheme://host:port + optional secret path), or null when not configured.</summary>
     public static string? GetBaseUrl(ApiConfig api)
@@ -110,8 +119,7 @@ public static class StatsApiClient
             return ApiResult<List<string>>.Fail("API is disabled or has no listener.");
         try
         {
-            using var http = CreateHttp();
-            var text = await http.GetStringAsync($"{baseUrl}/api/ssm/v1/servers", ct);
+            var text = await Http.GetStringAsync($"{baseUrl}/api/ssm/v1/servers", ct);
             var names = JsonSerializer.Deserialize<List<string>>(text, Options) ?? new();
             return ApiResult<List<string>>.Success(names);
         }
@@ -129,9 +137,8 @@ public static class StatsApiClient
             return ApiResult<ServerStats>.Fail("API is disabled or has no listener.");
         try
         {
-            using var http = CreateHttp();
             var url = $"{baseUrl}/api/ssm/v1/servers/{Uri.EscapeDataString(serverName)}/stats" + (clear ? "?clear=true" : "");
-            var text = await http.GetStringAsync(url, ct);
+            var text = await Http.GetStringAsync(url, ct);
             var stats = JsonSerializer.Deserialize<ServerStats>(text, Options) ?? new ServerStats();
             return ApiResult<ServerStats>.Success(stats);
         }
