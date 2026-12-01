@@ -29,6 +29,8 @@ public sealed class MainWindow : Window
     private bool _rebuildPending;
     private bool _versionBusy;
     private bool _exitRequested;
+    private bool _shutdownStarted;
+    private bool _shutdownCompleted;
     private bool _firstOpened;
     private TrayIconController? _tray;
 
@@ -133,10 +135,17 @@ public sealed class MainWindow : Window
                 return;
             }
 
-            AppHost.SaveCurrent();
-            try { AppHost.Core.StopAsync().GetAwaiter().GetResult(); } catch { }
-            DisposePages();
-            DisposeTray();
+            if (_shutdownCompleted)
+            {
+                DisposePages();
+                DisposeTray();
+                return;
+            }
+
+            // Shutdown calls async APIs (stopping the core). Blocking the UI thread here would
+            // deadlock: the awaited continuation has to run on this very thread.
+            e.Cancel = true;
+            _ = ShutdownAsync();
         };
         UpdateTitle();
     }
@@ -354,20 +363,42 @@ public sealed class MainWindow : Window
         Activate();
     }
 
+    /// <summary>
+    /// Persists state, stops the core without blocking the UI thread and then closes the window
+    /// for real. The second pass through <see cref="Window.Closing"/> sees <see cref="_shutdownCompleted"/>.
+    /// </summary>
+    private async Task ShutdownAsync()
+    {
+        if (_shutdownStarted)
+            return;
+        _shutdownStarted = true;
+        try
+        {
+            AppHost.SaveCurrent();
+            AppSettingsStore.Flush();
+            await AppHost.Core.StopAsync();
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("MainWindow.Shutdown", ex);
+        }
+        finally
+        {
+            DisposePages();
+            DisposeTray();
+            _shutdownCompleted = true;
+            // Leave the current Closing call stack before closing the window again.
+            Dispatcher.UIThread.Post(Close);
+        }
+    }
+
     private void ExitApplication()
     {
         if (_exitRequested)
             return;
         _exitRequested = true;
         Diag.Log("MainWindow: exit from tray");
-        AppHost.SaveCurrent();
-        try { AppHost.Core.StopAsync().GetAwaiter().GetResult(); } catch { }
-        DisposePages();
-        DisposeTray();
-        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            desktop.Shutdown();
-        else
-            Close();
+        _ = ShutdownAsync();
     }
 
     /// <summary>Closes the window without hiding to tray, used by the self-updater.</summary>
