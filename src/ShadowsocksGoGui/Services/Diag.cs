@@ -10,7 +10,7 @@ public static class Diag
     private static readonly object Gate = new();
     private static bool _started;
 
-    public static string LogPath => Path.Combine(AppPaths.DataRoot, "gui.log");
+    public static string LogPath => AppPaths.GuiLogFile;
 
     private static void EnsureStarted()
     {

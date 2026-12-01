@@ -53,10 +53,9 @@ public static class ConfigJson
 
     public static void Save(string path, ConfigFile config)
     {
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
-        File.WriteAllText(path, Serialize(config) + "\n", new UTF8Encoding(false));
+        // Never write the file in place: the editor autosaves every 700 ms, so a crash or a
+        // full disk during a plain WriteAllText would truncate a working profile.
+        AtomicFile.WriteAllText(path, Serialize(config) + "\n");
     }
 
     public static ConfigFile Clone(ConfigFile config) => Parse(Serialize(config));

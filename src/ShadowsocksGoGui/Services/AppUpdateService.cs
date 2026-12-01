@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Formats.Tar;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -10,6 +11,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using ZstdSharp;
@@ -45,6 +47,12 @@ public static class AppUpdateService
     private const string Repo = "Shadowsocks-NET/ShadowsocksGoGui";
     private const string ExpectedExeName = "ShadowsocksGoGui.exe";
     private const string ReleasesUrl = "https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases";
+
+    /// <summary>Upper bound for the downloaded archive; the real one is ~50 MB.</summary>
+    private const long MaxArchiveBytes = 512L * 1024 * 1024;
+
+    /// <summary>Upper bound for the extracted executable.</summary>
+    private const long MaxExeBytes = 256L * 1024 * 1024;
 
     public static Version CurrentVersion { get; } = ReadCurrentVersion();
 
@@ -251,15 +259,8 @@ public static class AppUpdateService
                     return Fail(stagingDir, $"Downloaded size mismatch ({downloaded} != {release.AssetSize}).");
             }
 
-            if (release.AssetDigest is { Length: > 0 } digest)
-            {
-                var expected = digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
-                    ? digest["sha256:".Length..]
-                    : digest;
-                var actual = await ComputeSha256Async(archivePath, ct);
-                if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-                    return Fail(stagingDir, "SHA-256 verification failed.");
-            }
+            if (!await VerifyArchiveAsync(release, archivePath, ct))
+                return Fail(stagingDir, "SHA-256 verification failed.");
 
             var staged = await ExtractExecutableAsync(archivePath, stagingDir, ct);
             if (staged is null)
@@ -381,6 +382,67 @@ public static class AppUpdateService
         return http;
     }
 
+    /// <summary>
+    /// Verifies the downloaded archive. Prefers the per-asset digest GitHub exposes; for releases
+    /// that predate that field it falls back to the SHA256SUMS.txt published by the release workflow.
+    /// </summary>
+    private static async Task<bool> VerifyArchiveAsync(AppUpdateRelease release, string archivePath,
+        CancellationToken ct)
+    {
+        var actual = await ComputeSha256Async(archivePath, ct);
+
+        if (release.AssetDigest is { Length: > 0 } digest)
+        {
+            var expected = digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+                ? digest["sha256:".Length..]
+                : digest;
+            if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                return true;
+            Diag.Log("AppUpdateService: digest mismatch");
+            return false;
+        }
+
+        if (release.AssetName is { Length: > 0 } assetName && release.TagName is { Length: > 0 } tag)
+        {
+            var sums = await TryGetChecksumsAsync(tag, ct);
+            if (sums is { Count: > 0 })
+            {
+                if (sums.TryGetValue(assetName, out var expected) &&
+                    string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                Diag.Log($"AppUpdateService: SHA-256 for '{assetName}' missing or mismatched");
+                return false;
+            }
+        }
+
+        Diag.Log("AppUpdateService: no digest available for this asset, skipping verification");
+        return true;
+    }
+
+    private static async Task<Dictionary<string, string>?> TryGetChecksumsAsync(string tag, CancellationToken ct)
+    {
+        var url = $"https://github.com/{Repo}/releases/download/{Uri.EscapeDataString(tag)}/SHA256SUMS.txt";
+        try
+        {
+            using var http = CreateHttpClient(TimeSpan.FromSeconds(20));
+            var text = await http.GetStringAsync(url, ct);
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var line in text.Split('\n'))
+            {
+                var parts = line.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length != 2)
+                    continue;
+                map[parts[1].TrimStart('*').Trim()] = parts[0];
+            }
+            return map;
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("AppUpdateService.TryGetChecksums", ex);
+            return null;
+        }
+    }
+
     private static async Task<string?> ExtractExecutableAsync(string archivePath, string stagingDir, CancellationToken ct)
     {
         var tarPath = Path.Combine(stagingDir, "app.tar");
@@ -388,7 +450,8 @@ public static class AppUpdateService
         await using (var decompressor = new DecompressionStream(compressed))
         await using (var tarStream = File.Create(tarPath))
         {
-            await decompressor.CopyToAsync(tarStream, ct);
+            // A few KB of zstd can expand into gigabytes; never trust the expanded size.
+            await AtomicFile.CopyAsync(decompressor, tarStream, MaxArchiveBytes, ct);
         }
 
         string? staged = null;
@@ -406,7 +469,7 @@ public static class AppUpdateService
                 staged = Path.Combine(stagingDir, ExpectedExeName);
                 await using var output = File.Create(staged);
                 if (entry.DataStream is not null)
-                    await entry.DataStream.CopyToAsync(output, ct);
+                    await AtomicFile.CopyAsync(entry.DataStream, output, MaxExeBytes, ct);
                 break;
             }
         }
@@ -464,29 +527,42 @@ public static class AppUpdateService
     {
         if (string.IsNullOrWhiteSpace(text))
             return null;
-        var s = text.Trim();
-        if (s.StartsWith("v", StringComparison.OrdinalIgnoreCase))
-            s = s[1..];
-        var cut = s.IndexOfAny(new[] { '-', '+' });
-        if (cut >= 0)
-            s = s[..cut];
 
-        var parts = s.Split('.');
-        var nums = new List<int>();
-        foreach (var part in parts)
-        {
-            if (!int.TryParse(part, out var n))
-                break;
-            nums.Add(n);
-            if (nums.Count == 4)
-                break;
-        }
-        if (nums.Count < 2)
+        var match = VersionPattern.Match(text);
+        if (!match.Success)
             return null;
-        while (nums.Count < 4)
-            nums.Add(0);
-        return new Version(nums[0], nums[1], nums[2], nums[3]);
+
+        return new Version(Part(match, 1), Part(match, 2), Part(match, 3), Part(match, 4));
+
+        static int Part(Match m, int group) =>
+            m.Groups[group].Success
+                ? int.Parse(m.Groups[group].Value, CultureInfo.InvariantCulture)
+                : 0;
     }
+
+    /// <summary>
+    /// True when <paramref name="candidate"/> is newer than <paramref name="current"/>.
+    /// Both sides may be arbitrary strings ("v1.3.0", "shadowsocks-go v1.15.2").
+    /// </summary>
+    public static bool IsNewer(string? candidate, string? current)
+    {
+        var latest = ParseVersion(candidate);
+        if (latest is null)
+            return false;
+
+        var installed = ParseVersion(current);
+        if (installed is null)
+        {
+            // Unknown installed version: keep the previous behaviour instead of nagging forever.
+            return !string.Equals(candidate?.Trim().TrimStart('v', 'V'), current?.Trim(),
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        return Normalize(latest) > Normalize(installed);
+    }
+
+    private static readonly Regex VersionPattern = new(@"(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static Version Normalize(Version v) =>
         new(v.Major, v.Minor, Math.Max(v.Build, 0), Math.Max(v.Revision, 0));

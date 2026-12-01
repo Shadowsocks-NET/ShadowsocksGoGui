@@ -64,6 +64,12 @@ dotnet build src/ShadowsocksGoGui/ShadowsocksGoGui.csproj
 dotnet run --project src/ShadowsocksGoGui/ShadowsocksGoGui.csproj
 ```
 
+单元测试（覆盖配置读写、订阅解析、规则映射与版本比较）：
+
+```powershell
+dotnet test tests/ShadowsocksGoGui.Tests/ShadowsocksGoGui.Tests.csproj
+```
+
 发布（以 Windows x64 为例，框架依赖模式）：
 
 ```powershell
@@ -111,7 +117,7 @@ rules/prefixes/           # IP 前缀规则集
 rules/library.json        # 规则集元数据
 subscriptions/            # 订阅与解析出的节点
 core/                     # 自动下载的 ss-go 可执行文件
-gui.log                   # GUI 自身日志
+logs/gui.log              # GUI 自身日志
 settings.json             # GUI 设置（不写入 ss-go 配置）
 ```
 

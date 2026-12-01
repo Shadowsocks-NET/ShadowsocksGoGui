@@ -41,8 +41,11 @@ public partial class App : Application
                 window.Closed += (_, _) => desktop.Shutdown();
                 desktop.Exit += (_, _) =>
                 {
-                    AppHost.SaveCurrent();
-                    try { AppHost.Core.StopAsync().GetAwaiter().GetResult(); } catch { }
+                    // Last chance to persist state. The core was already stopped asynchronously
+                    // by MainWindow.ShutdownAsync; never block here, the UI thread is leaving.
+                    try { AppHost.SaveCurrent(); } catch (Exception ex) { Diag.Exception("App.Exit.Save", ex); }
+                    AppSettingsStore.Flush();
+                    AppHost.Core.KillIfRunning();
                 };
                 Diag.Log("App.Initialize: MainWindow created");
             }

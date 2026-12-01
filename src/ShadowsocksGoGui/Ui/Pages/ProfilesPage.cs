@@ -33,7 +33,6 @@ public sealed class ProfilesPage : UserControl, IDisposable
     private bool _loading;
     private bool _dirty;
     private bool _switching;
-    private DateTime _loadedAt = DateTime.MinValue;
 
     public ProfilesPage()
     {
@@ -209,15 +208,12 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
         BuildEditor(_loadedProfile, _config);
         _loading = false;
-        _loadedAt = DateTime.UtcNow;
         RefreshValidation();
     }
 
     private void OnConfigChanged(object? sender, EventArgs e)
     {
         if (_loading || _config is null || sender is not object changed || !_config.Contains(changed))
-            return;
-        if ((DateTime.UtcNow - _loadedAt).TotalMilliseconds < 1500)
             return;
         _dirty = true;
         _saveStatus.Text = Loc.T("ui.unsaved");
@@ -349,7 +345,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
         if (_config is null)
             return;
 
-        var issues = ConfigValidator.Validate(_config);
+        var issues = ConfigValidator.Validate(_config, AppPaths.ProfilesDir);
         var errors = issues.Count(i => i.Severity == IssueSeverity.Error);
         var warnings = issues.Count(i => i.Severity == IssueSeverity.Warning);
 
@@ -525,7 +521,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
     {
         if (_config is null || Window is null)
             return;
-        var issues = ConfigValidator.Validate(_config);
+        var issues = ConfigValidator.Validate(_config, AppPaths.ProfilesDir);
         if (issues.Count == 0)
         {
             await Dialogs.InfoAsync(Window, Loc.T("profiles.validationTitle"), Loc.T("v.ok"));

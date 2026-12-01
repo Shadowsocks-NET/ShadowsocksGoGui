@@ -78,7 +78,7 @@ public static class ProfileSwitcher
 
         try { AppHost.SaveCurrent(); } catch { }
 
-        var errors = ConfigValidator.Validate(cfg)
+        var errors = ConfigValidator.Validate(cfg, AppHost.CurrentProfileDirectory)
             .Where(i => i.Severity == IssueSeverity.Error)
             .ToList();
         if (errors.Count > 0)

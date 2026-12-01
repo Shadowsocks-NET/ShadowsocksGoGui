@@ -95,7 +95,9 @@ public static class SubscriptionService
         AppPaths.EnsureCreated();
         var json = JsonSerializer.Serialize(new Wrapper { Subscriptions = _subs },
             new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(AppPaths.SubscriptionsFile, json);
+        // Node passwords are stored as-is, so keep the file private on Unix.
+        AtomicFile.WriteAllText(AppPaths.SubscriptionsFile, json);
+        AppPaths.RestrictFile(AppPaths.SubscriptionsFile);
         Changed?.Invoke(null, EventArgs.Empty);
     }
 
@@ -302,7 +304,13 @@ public static class SubscriptionService
             {
                 var userInfo = Uri.UnescapeDataString(body[..at]);
                 if (!userInfo.Contains(':'))
-                    userInfo = TryBase64Text(userInfo) ?? userInfo;
+                {
+                    // SIP002 puts base64url("method:password") in the userinfo, which has no
+                    // colon of its own, so it has to be decoded before splitting.
+                    var decodedUserInfo = DecodeBase64(userInfo);
+                    if (decodedUserInfo is not null && decodedUserInfo.Contains(':'))
+                        userInfo = decodedUserInfo;
+                }
                 var colon = userInfo.IndexOf(':');
                 if (colon < 0) return null;
                 method = userInfo[..colon];
@@ -311,7 +319,8 @@ public static class SubscriptionService
             }
             else
             {
-                var decoded = TryBase64Text(body);
+                // Legacy format: the whole body is base64("method:password@host:port").
+                var decoded = DecodeBase64(body);
                 if (decoded is null) return null;
                 var at2 = decoded.LastIndexOf('@');
                 if (at2 < 0) return null;
@@ -364,7 +373,8 @@ public static class SubscriptionService
         return $"ss://{b64}@{host}:{node.Port}{name}";
     }
 
-    private static string? TryBase64Text(string s)
+    /// <summary>Decodes base64 or base64url, tolerating missing padding. Returns null when invalid.</summary>
+    private static string? DecodeBase64(string s)
     {
         var clean = s.Trim();
         if (clean.Length < 8) return null;
@@ -378,16 +388,19 @@ public static class SubscriptionService
         }
         try
         {
-            var bytes = Convert.FromBase64String(clean);
-            var text = Encoding.UTF8.GetString(bytes);
-            return text.Contains("ss://", StringComparison.OrdinalIgnoreCase) || text.Contains("://", StringComparison.Ordinal)
-                ? text
-                : null;
+            return Encoding.UTF8.GetString(Convert.FromBase64String(clean));
         }
         catch
         {
             return null;
         }
+    }
+
+    /// <summary>Base64 blob that must contain at least one ss:// URI (a whole subscription payload).</summary>
+    private static string? TryBase64Text(string s)
+    {
+        var text = DecodeBase64(s);
+        return text is not null && text.Contains("ss://", StringComparison.OrdinalIgnoreCase) ? text : null;
     }
 
     // -----------------------------------------------------------------------
