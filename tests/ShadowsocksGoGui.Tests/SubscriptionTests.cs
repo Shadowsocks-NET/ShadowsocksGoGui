@@ -49,6 +49,41 @@ public class SubscriptionTests
         Assert.Null(SubscriptionService.ParseSsUri("ss://not-base64@example.com:not-a-port"));
     }
 
+    [Theory]
+    [InlineData("example.com:8388/")]
+    [InlineData("[::1]:8388/")]
+    public void Sip002_TrailingSlash_IsParsed(string hostPort)
+    {
+        var uri = "ss://" + UserInfo() + "@" + hostPort;
+
+        var node = SubscriptionService.ParseSsUri(uri);
+
+        Assert.NotNull(node);
+        Assert.Equal(8388, node!.Port);
+        Assert.True(node.Supported);
+    }
+
+    [Fact]
+    public void Sip002_PluginQuery_IsMarkedUnsupported()
+    {
+        var uri = "ss://" + UserInfo() + "@example.com:8388/?plugin=obfs-local";
+
+        var node = SubscriptionService.ParseSsUri(uri);
+
+        Assert.NotNull(node);
+        Assert.Equal("example.com", node!.Server);
+        Assert.Equal(8388, node.Port);
+        Assert.False(node.Supported);
+        Assert.Contains("Plugin", node.Note);
+    }
+
+    private static string UserInfo() =>
+        Convert.ToBase64String(Encoding.UTF8.GetBytes("2022-blake3-aes-128-gcm:AAECAwQFBgcICQoLDA0ODw=="))
+            .TrimEnd('=')
+            .Replace('+', '-')
+            .Replace('/', '_');
+
+
     [Fact]
     public void ParseSubscription_SkipsUnsupportedProtocols()
     {
