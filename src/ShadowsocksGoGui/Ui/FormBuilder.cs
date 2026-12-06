@@ -32,6 +32,12 @@ public sealed class FormBuilder
 {
     private readonly bool _inlineHelp;
 
+    /// <summary>
+    /// Profile currently rendered by this builder. Editors can be opened for an inactive profile,
+    /// so choice sources and defaults must come from this config instead of the active one.
+    /// </summary>
+    public ConfigFile? Context { get; set; }
+
     public FormBuilder(bool inlineHelp)
     {
         _inlineHelp = inlineHelp;
@@ -561,7 +567,7 @@ public sealed class FormBuilder
             }
             if (spec.OptionsSource.Length > 0)
             {
-                foreach (var option in ChoiceHub.Get(spec.OptionsSource))
+                foreach (var option in ChoiceHub.Get(spec.OptionsSource, Context))
                     if (option.Length > 0 && !values.Contains(option))
                         values.Add(option);
             }
@@ -763,7 +769,7 @@ public sealed class FormBuilder
             }
             if (picker is not null)
             {
-                var values = ChoiceHub.Get(spec.OptionsSource)
+                var values = ChoiceHub.Get(spec.OptionsSource, Context)
                     .Where(v => !list.Cast<object?>().Any(x => x?.ToString() == v))
                     .ToList();
                 picker.ItemsSource = values.Select(v => new ComboBoxItem { Content = ChoiceHub.Display(v), Tag = v }).ToList();
@@ -866,9 +872,9 @@ public sealed class FormBuilder
         return bits >= 0 && bits <= max;
     }
 
-    private static void AutoDeclareDomainSet(string name)
+    private void AutoDeclareDomainSet(string name)
     {
-        var cfg = AppHost.CurrentConfig;
+        var cfg = Context;
         if (cfg is null || name.Length == 0)
             return;
         if (cfg.Router.DomainSets.Any(s => s.Name == name))
@@ -1107,7 +1113,7 @@ public sealed class FormBuilder
         _ => "",
     };
 
-    private static void ApplyDefaults(CfgObject item, IList siblings)
+    private void ApplyDefaults(CfgObject item, IList siblings)
     {
         switch (item)
         {
@@ -1154,7 +1160,7 @@ public sealed class FormBuilder
                 r.Name = UniqueName(siblings, r.Name.Length > 0 ? r.Name : "route");
                 if (r.Client.Length == 0)
                 {
-                    var cfg = AppHost.CurrentConfig;
+                    var cfg = Context;
                     r.Client = cfg?.Router.DefaultTcpClientName is { Length: > 0 } def
                         ? def
                         : cfg?.Clients.FirstOrDefault()?.Name ?? "reject";

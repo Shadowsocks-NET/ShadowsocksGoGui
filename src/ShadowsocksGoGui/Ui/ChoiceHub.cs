@@ -67,9 +67,10 @@ public static class ChoiceHub
         _timer.Start();
     }
 
-    public static IReadOnlyList<string> Get(string source)
+    public static IReadOnlyList<string> Get(string source) => Get(source, _config);
+
+    public static IReadOnlyList<string> Get(string source, ConfigFile? cfg)
     {
-        var cfg = _config;
         return source switch
         {
             "clientsOnly" => cfg is null ? Array.Empty<string>() : cfg.Clients.Select(c => c.Name).Where(NotEmpty).ToList(),

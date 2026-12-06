@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
@@ -29,7 +30,10 @@ public sealed class ProfilesPage : UserControl, IDisposable
     private readonly FormBuilder _form;
 
     private ConfigFile? _config;
-    private string? _loadedProfile;
+    private string? _editingProfile;
+    private string? _loadError;
+    private Button? _activateButton;
+    private TextBlock? _inactiveHint;
     private bool _loading;
     private bool _dirty;
     private bool _switching;
@@ -91,7 +95,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
         AppHost.ProfilesChanged += OnProfilesChanged;
         CfgObject.AnyChanged += OnConfigChanged;
         BuildProfileList();
-        ReloadEditor();
+        LoadEditor(AppHost.CurrentProfileName);
     }
 
     private Window? Window => TopLevel.GetTopLevel(this) as Window;
@@ -104,8 +108,24 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
     private void OnProfileChanged(object? sender, EventArgs e)
     {
-        ReloadEditor();
+        // If the edited profile just became active, align the editor with the active object
+        // unless there are unsaved edits that should not be discarded.
+        if (_editingProfile is not null && _editingProfile == AppHost.CurrentProfileName && !_dirty)
+        {
+            LoadEditor(_editingProfile);
+            return;
+        }
+
+        // Keep an explicitly opened editor on its own profile. Only follow the active profile
+        // when nothing is open or when the edited file disappeared (delete/rename).
+        if (_editingProfile is null || !File.Exists(ProfileStore.PathFor(_editingProfile)))
+        {
+            LoadEditor(AppHost.CurrentProfileName);
+            return;
+        }
+
         BuildProfileList();
+        RefreshActiveState();
     }
 
     private void BuildProfileList()
@@ -120,12 +140,15 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
         foreach (var profile in profiles)
         {
-            var selected = profile.Name == AppHost.CurrentProfileName;
+            var isActive = profile.Name == AppHost.CurrentProfileName;
+            var isEditing = profile.Name == _editingProfile;
             var title = new StackPanel { Spacing = 2 };
             var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             var name = UiKit.Text(profile.Name, null, size: 13);
             name.FontWeight = FontWeight.SemiBold;
             nameRow.Children.Add(name);
+            if (isActive)
+                nameRow.Children.Add(UiKit.Badge(Loc.T("profiles.activeBadge"), "#16A34A"));
             if (profile.IsBroken)
                 nameRow.Children.Add(UiKit.Badge(Loc.T("profiles.invalidBadge"), "#DC2626"));
             title.Children.Add(nameRow);
@@ -137,43 +160,41 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 Child = title,
                 Padding = new Thickness(10, 8),
                 CornerRadius = new CornerRadius(8),
-                Background = new SolidColorBrush(selected ? (UiKit.IsDark ? Color.Parse("#1B2A44") : Color.Parse("#E8EFFE")) : Colors.Transparent),
-                BorderBrush = new SolidColorBrush(selected ? (UiKit.IsDark ? Color.Parse("#3B6FD4") : Color.Parse("#B9CFF9")) : Colors.Transparent),
+                Background = new SolidColorBrush(isEditing ? (UiKit.IsDark ? Color.Parse("#1B2A44") : Color.Parse("#E8EFFE")) : Colors.Transparent),
+                BorderBrush = new SolidColorBrush(isEditing ? (UiKit.IsDark ? Color.Parse("#3B6FD4") : Color.Parse("#B9CFF9")) : Colors.Transparent),
                 BorderThickness = new Thickness(1),
                 Margin = new Thickness(0, 0, 0, 2),
                 Cursor = new Cursor(StandardCursorType.Hand),
             };
-            border.PointerPressed += async (_, _) =>
-            {
-                if (_switching || profile.Name == AppHost.CurrentProfileName)
-                    return;
-                if (_dirty)
-                    SaveNow();
-                _switching = true;
-                try
-                {
-                    await ProfileSwitcher.SwitchAsync(profile.Name, Window);
-                }
-                catch (Exception ex)
-                {
-                    if (Window is not null)
-                        await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
-                }
-                finally
-                {
-                    _switching = false;
-                    BuildProfileList();
-                }
-            };
+            ToolTip.SetTip(border, Loc.T("profiles.editHint"));
+            border.PointerPressed += (_, _) => OpenProfile(profile.Name);
             _listHost.Children.Add(border);
         }
+    }
+
+    private void OpenProfile(string name)
+    {
+        if (_switching || name == _editingProfile)
+            return;
+        if (_dirty && !SaveNow())
+            return;
+        LoadEditor(name);
+    }
+
+    private void RefreshActiveState()
+    {
+        var isActive = _editingProfile is not null && _editingProfile == AppHost.CurrentProfileName;
+        if (_activateButton is not null)
+            _activateButton.IsVisible = !isActive;
+        if (_inactiveHint is not null)
+            _inactiveHint.IsVisible = !isActive;
     }
 
     // -----------------------------------------------------------------------
     // Editor
     // -----------------------------------------------------------------------
 
-    private void ReloadEditor()
+    private void LoadEditor(string? name)
     {
         _editorHost.Children.Clear();
         _validationHost = new StackPanel { Spacing = 4 };
@@ -181,12 +202,15 @@ public sealed class ProfilesPage : UserControl, IDisposable
         _saveStatus = UiKit.Text("", "caption");
         _loading = true;
 
-        _loadedProfile = AppHost.CurrentProfileName;
-        _config = AppHost.CurrentConfig;
+        _editingProfile = name;
+        _config = null;
+        _loadError = null;
+        _activateButton = null;
+        _inactiveHint = null;
         _dirty = false;
         _saveStatus.Text = "";
 
-        if (_loadedProfile is null)
+        if (name is null)
         {
             var empty = UiKit.Stack(10,
                 UiKit.Key("profiles.noProfiles", "pageSubtitle"),
@@ -194,21 +218,54 @@ public sealed class ProfilesPage : UserControl, IDisposable
             empty.Margin = new Thickness(0, 10, 0, 0);
             _editorHost.Children.Add(empty);
             _loading = false;
+            RefreshActiveState();
+            BuildProfileList();
             return;
+        }
+
+        if (name == AppHost.CurrentProfileName && AppHost.CurrentConfig is not null)
+        {
+            _config = AppHost.CurrentConfig;
+            _loadError = AppHost.LoadError;
+        }
+        else
+        {
+            try
+            {
+                _config = ProfileStore.Load(name);
+            }
+            catch (Exception ex)
+            {
+                _loadError = ex.Message;
+            }
         }
 
         if (_config is null)
         {
             _editorHost.Children.Add(UiKit.Card(UiKit.Stack(8,
-                UiKit.Text(Loc.T("profiles.loadFailed").Replace("{0}", AppHost.LoadError ?? ""), null, wrap: true),
-                UiKit.Button("ui.reload", () => AppHost.ReloadCurrent(), "ghost"))));
+                UiKit.Text(Loc.T("profiles.loadFailed").Replace("{0}", _loadError ?? ""), null, wrap: true),
+                UiKit.Button("ui.reload", ReloadEditedProfile, "ghost"))));
             _loading = false;
+            RefreshActiveState();
+            BuildProfileList();
             return;
         }
 
-        BuildEditor(_loadedProfile, _config);
+        _form.Context = _config;
+        BuildEditor(name, _config);
         _loading = false;
         RefreshValidation();
+        RefreshActiveState();
+        BuildProfileList();
+    }
+
+    private void ReloadEditedProfile()
+    {
+        if (_editingProfile is null)
+            return;
+        if (_editingProfile == AppHost.CurrentProfileName)
+            AppHost.ReloadCurrent();
+        LoadEditor(_editingProfile);
     }
 
     private void OnConfigChanged(object? sender, EventArgs e)
@@ -224,22 +281,53 @@ public sealed class ProfilesPage : UserControl, IDisposable
         ChoiceHub.Notify();
     }
 
-    private void SaveNow()
+    private bool SaveNow()
     {
-        if (!_dirty || _config is null || _loadedProfile is null)
-            return;
-        if (AppHost.CurrentProfileName != _loadedProfile)
-            return;
+        if (!_dirty || _config is null || _editingProfile is null)
+            return true;
         try
         {
-            AppHost.SaveCurrent();
+            ProfileStore.Save(_editingProfile, _config);
             _dirty = false;
             _saveStatus.Text = Loc.F("profiles.savedAt", DateTime.Now.ToString("HH:mm:ss"));
             AppHost.NotifyProfilesChanged();
+            return true;
         }
         catch (Exception ex)
         {
             _saveStatus.Text = Loc.F("profiles.saveFailed", ex.Message);
+            return false;
+        }
+    }
+
+    private async void ActivateEditedProfile()
+    {
+        var name = _editingProfile;
+        if (_switching || name is null || name == AppHost.CurrentProfileName || Window is null)
+            return;
+
+        if (_dirty && !SaveNow())
+            return;
+
+        _switching = true;
+        try
+        {
+            await ProfileSwitcher.SwitchAsync(name, Window);
+        }
+        catch (Exception ex)
+        {
+            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
+        }
+        finally
+        {
+            _switching = false;
+            if (AppHost.CurrentProfileName == name)
+                LoadEditor(name);
+            else
+            {
+                RefreshActiveState();
+                BuildProfileList();
+            }
         }
     }
 
@@ -253,7 +341,9 @@ public sealed class ProfilesPage : UserControl, IDisposable
         pathText.PointerPressed += (_, _) => AppHost.OpenInExplorer(ProfileStore.PathFor(profileName));
 
         var actions = new WrapPanel { Orientation = Orientation.Horizontal };
-        actions.Children.Add(Pad(UiKit.Button("ui.save", SaveNow, "primary")));
+        actions.Children.Add(Pad(UiKit.Button("ui.save", () => SaveNow(), "primary")));
+        _activateButton = UiKit.Button("profiles.activate", () => ActivateEditedProfile(), "ghost");
+        actions.Children.Add(Pad(_activateButton));
         actions.Children.Add(Pad(UiKit.Button("ui.validate", () => ShowValidation(), "ghost")));
         actions.Children.Add(Pad(UiKit.Button("profiles.rawJson", () => ShowRawJson(), "ghost")));
         actions.Children.Add(Pad(UiKit.Button("profiles.syncSets", () => SyncSets(), "ghost")));
@@ -266,6 +356,8 @@ public sealed class ProfilesPage : UserControl, IDisposable
         headerStack.Children.Add(headerTitle);
         headerStack.Children.Add(pathText);
         headerStack.Children.Add(actions);
+        _inactiveHint = UiKit.Text(Loc.T("profiles.inactiveHint"), "caption", wrap: true);
+        headerStack.Children.Add(_inactiveHint);
         headerStack.Children.Add(_saveStatus);
         _editorHost.Children.Add(UiKit.Card(headerStack));
 
@@ -391,10 +483,10 @@ public sealed class ProfilesPage : UserControl, IDisposable
         var result = await Dialogs.NewProfileAsync(Window);
         if (result is not { } created)
             return;
-        if (_dirty)
-            SaveNow();
-        AppHost.CreateProfile(created.Name, created.Template);
-        BuildProfileList();
+        if (_dirty && !SaveNow())
+            return;
+        var name = AppHost.CreateProfile(created.Name, created.Template, activate: false);
+        LoadEditor(name);
     }
 
     private async void ImportProfile()
@@ -413,13 +505,16 @@ public sealed class ProfilesPage : UserControl, IDisposable
         });
         if (files.Count == 0)
             return;
+        if (_dirty && !SaveNow())
+            return;
         var path = files[0].TryGetLocalPath() ?? files[0].Path.ToString();
         try
         {
             var name = ProfileStore.Import(path);
             AppHost.NotifyProfilesChanged();
-            AppHost.SelectProfile(name, force: true);
-            BuildProfileList();
+            if (AppHost.CurrentProfileName is null)
+                AppHost.SelectProfile(name, force: true);
+            LoadEditor(name);
         }
         catch (Exception ex)
         {
@@ -430,58 +525,68 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
     private void Duplicate()
     {
-        if (_loadedProfile is null)
+        if (_editingProfile is null)
             return;
-        if (_dirty)
-            SaveNow();
-        AppHost.DuplicateProfile(_loadedProfile);
-        BuildProfileList();
+        if (_dirty && !SaveNow())
+            return;
+        var copy = AppHost.DuplicateProfile(_editingProfile, activate: false);
+        LoadEditor(copy);
     }
 
     private async void Rename()
     {
-        if (_loadedProfile is null || Window is null)
+        if (_editingProfile is null || Window is null)
             return;
-        var name = await Dialogs.PromptAsync(Window, Loc.T("dialog.renameProfile"), Loc.T("dialog.namePrompt"), _loadedProfile);
-        if (name is null || name.Length == 0 || name == _loadedProfile)
+        var oldName = _editingProfile;
+        var name = await Dialogs.PromptAsync(Window, Loc.T("dialog.renameProfile"), Loc.T("dialog.namePrompt"), oldName);
+        if (name is null || name.Length == 0 || name == oldName)
             return;
-        if (_dirty)
-            SaveNow();
-        AppHost.RenameProfile(_loadedProfile, name);
-        BuildProfileList();
+        if (_dirty && !SaveNow())
+            return;
+        try
+        {
+            var renamed = AppHost.RenameProfile(oldName, name);
+            LoadEditor(renamed);
+        }
+        catch (Exception ex)
+        {
+            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
+        }
     }
 
     private async void Delete()
     {
-        if (_loadedProfile is null || Window is null)
+        if (_editingProfile is null || Window is null)
             return;
+        var name = _editingProfile;
         if (AppHost.Settings.ConfirmDestructiveActions)
         {
-            if (!await Dialogs.ConfirmAsync(Window, Loc.T("ui.confirmDeleteTitle"), Loc.F("profiles.deleteConfirm", _loadedProfile)))
+            if (!await Dialogs.ConfirmAsync(Window, Loc.T("ui.confirmDeleteTitle"), Loc.F("profiles.deleteConfirm", name)))
                 return;
         }
         _dirty = false;
-        if (!AppHost.DeleteProfile(_loadedProfile))
+        if (!AppHost.DeleteProfile(name))
         {
-            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), Loc.F("profiles.deleteFailed", _loadedProfile));
+            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), Loc.F("profiles.deleteFailed", name));
             return;
         }
-        BuildProfileList();
+        LoadEditor(AppHost.CurrentProfileName);
     }
 
     private async void Export()
     {
-        if (_loadedProfile is null)
+        if (_editingProfile is null)
             return;
         var top = TopLevel.GetTopLevel(this);
         if (top?.StorageProvider is null)
             return;
-        if (_dirty)
-            SaveNow();
+        if (_dirty && !SaveNow())
+            return;
+        var name = _editingProfile;
         var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = Loc.T("ui.exportTitle"),
-            SuggestedFileName = _loadedProfile + ".json",
+            SuggestedFileName = name + ".json",
             FileTypeChoices = new[]
             {
                 new FilePickerFileType(Loc.T("ui.fileFilterJson")) { Patterns = new[] { "*.json" } },
@@ -491,7 +596,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
             return;
         try
         {
-            ProfileStore.Export(_loadedProfile, file.TryGetLocalPath() ?? file.Path.ToString());
+            ProfileStore.Export(name, file.TryGetLocalPath() ?? file.Path.ToString());
         }
         catch (Exception ex)
         {
@@ -502,7 +607,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
     private async void ShowRawJson()
     {
-        if (_config is null || Window is null)
+        if (_config is null || _editingProfile is null || Window is null)
             return;
         var json = ConfigJson.Serialize(_config);
         var edited = await Dialogs.JsonAsync(Window, Loc.T("profiles.rawJson"), json);
@@ -511,9 +616,11 @@ public sealed class ProfilesPage : UserControl, IDisposable
         try
         {
             var parsed = ConfigJson.Parse(edited);
-            ProfileStore.Save(_loadedProfile!, parsed);
+            ProfileStore.Save(_editingProfile, parsed);
             _dirty = false;
-            AppHost.ReloadCurrent();
+            if (_editingProfile == AppHost.CurrentProfileName)
+                AppHost.ReloadCurrent();
+            LoadEditor(_editingProfile);
         }
         catch (Exception ex)
         {
@@ -572,8 +679,9 @@ public sealed class ProfilesPage : UserControl, IDisposable
         cfg.RaiseAnyChanged();
         ChoiceHub.Notify();
         _dirty = true;
-        SaveNow();
-        ReloadEditor();
+        if (!SaveNow() || _editingProfile is null)
+            return;
+        LoadEditor(_editingProfile);
         _saveStatus.Text = Loc.F("profiles.syncSetsDone", addedDomain, addedPrefix);
     }
 

@@ -213,8 +213,12 @@ public static class Strings
 
         // Profiles
         ["profiles.title"] = T("配置文件", "Profiles"),
-        ["profiles.subtitle"] = T("每个配置文件就是一份 shadowsocks-go JSON。所有字段都可用图形界面编辑，并保留未识别的字段。", "Each profile is one shadowsocks-go JSON file. Every field is editable, and unknown fields are preserved."),
+        ["profiles.subtitle"] = T("每个配置文件就是一份 shadowsocks-go JSON。所有字段都可用图形界面编辑，并保留未识别的字段。点击列表只会打开编辑器，不会切换当前配置；需要启用时点击“启用此配置”。", "Each profile is one shadowsocks-go JSON file. Every field is editable, and unknown fields are preserved. Clicking the list only opens the editor; use \"Use this profile\" to switch the active profile."),
         ["profiles.list"] = T("配置文件列表", "Profiles"),
+        ["profiles.activeBadge"] = T("当前", "Active"),
+        ["profiles.editHint"] = T("点击只打开编辑器，不会切换当前配置。", "Click to edit without switching the active profile."),
+        ["profiles.activate"] = T("启用此配置", "Use this profile"),
+        ["profiles.inactiveHint"] = T("正在编辑未启用的配置。保存只写入文件；点击“启用此配置”才会切换当前配置和核心。", "Editing an inactive profile. Saving writes the file only; use \"Use this profile\" to switch the active profile and core."),
         ["profiles.new"] = T("新建配置文件", "New profile"),
         ["profiles.newTitle"] = T("新建配置文件", "New profile"),
         ["profiles.nameLabel"] = T("名称", "Name"),

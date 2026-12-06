@@ -173,11 +173,13 @@ public static class AppHost
     /// <summary>Directory against which relative paths in core profiles are resolved.</summary>
     public static string CoreDirectory => CoreService.GetCoreDirectory(Settings);
 
-    public static void CreateProfile(string name, ProfileTemplate template)
+    public static string CreateProfile(string name, ProfileTemplate template, bool activate = true)
     {
         var created = ProfileStore.Create(name, template);
         NotifyProfilesChanged();
-        SelectProfile(created, force: true);
+        if (activate || CurrentProfileName is null)
+            SelectProfile(created, force: true);
+        return created;
     }
 
     public static bool DeleteProfile(string name)
@@ -196,7 +198,7 @@ public static class AppHost
         return true;
     }
 
-    public static void RenameProfile(string oldName, string newName)
+    public static string RenameProfile(string oldName, string newName)
     {
         // Flush unsaved edits into the old file first, then move it. Selecting the renamed
         // profile afterwards must not save under the old name, or a duplicate reappears.
@@ -210,13 +212,16 @@ public static class AppHost
         if (CurrentProfileName == oldName)
             SelectProfile(renamed, force: true, saveCurrent: false);
         NotifyProfilesChanged();
+        return renamed;
     }
 
-    public static void DuplicateProfile(string source)
+    public static string DuplicateProfile(string source, bool activate = true)
     {
         var copy = ProfileStore.Copy(source, Loc.T("profiles.duplicateName").Replace("{0}", source));
         NotifyProfilesChanged();
-        SelectProfile(copy, force: true);
+        if (activate || CurrentProfileName is null)
+            SelectProfile(copy, force: true);
+        return copy;
     }
 
     public static void OpenInExplorer(string path)
