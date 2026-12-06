@@ -1,0 +1,45 @@
+name: build
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  build:
+    name: build & publish win-x64
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up .NET 11
+        uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Publish self-contained executable
+        run: >
+          dotnet publish src/ShadowsocksGoGui/ShadowsocksGoGui.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=None -p:DebugSymbols=false
+          -o artifacts/win-x64
+
+      - name: Upload win-x64 artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ShadowsocksGoGui-win-x64
+          path: artifacts/win-x64/ShadowsocksGoGui.exe
+          if-no-files-found: error
+          retention-days: 7
