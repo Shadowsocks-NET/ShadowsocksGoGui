@@ -12,6 +12,11 @@ namespace ShadowsocksGoGui.Services;
 /// </summary>
 internal static class AtomicFile
 {
+    // Settings, profiles, rule sets and subscriptions can be saved from different threads
+    // (autosave timer, shutdown flush, background downloads). Serialize replacements so a
+    // save cannot race another save of the same path or overwrite its backup.
+    private static readonly object Gate = new();
+
     /// <summary>Writes UTF-8 (no BOM) text to a temporary file and swaps it in atomically.</summary>
     public static void WriteAllText(string path, string text)
     {
@@ -20,9 +25,19 @@ internal static class AtomicFile
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        var temp = full + ".tmp";
-        File.WriteAllText(temp, text, new UTF8Encoding(false));
-        Replace(temp, full, full + ".bak");
+        var temp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        lock (Gate)
+        {
+            try
+            {
+                File.WriteAllText(temp, text, new UTF8Encoding(false));
+                ReplaceCore(temp, full, full + ".bak");
+            }
+            finally
+            {
+                TryDelete(temp);
+            }
+        }
     }
 
     /// <summary>
@@ -31,10 +46,39 @@ internal static class AtomicFile
     /// </summary>
     public static void Replace(string source, string destination, string? backup = null)
     {
+        lock (Gate)
+            ReplaceCore(source, destination, backup);
+    }
+
+    private static void ReplaceCore(string source, string destination, string? backup)
+    {
         if (File.Exists(destination))
             File.Replace(source, destination, backup, ignoreMetadataErrors: true);
         else
             File.Move(source, destination);
+    }
+
+    /// <summary>Deletes a file together with its backup and any temporary siblings.</summary>
+    public static void Delete(string path)
+    {
+        var full = Path.GetFullPath(path);
+        lock (Gate)
+        {
+            TryDelete(full);
+            TryDelete(full + ".bak");
+            DeleteTemps(full);
+        }
+    }
+
+    /// <summary>Deletes only the backup/temporary siblings, keeping the current file.</summary>
+    public static void DeleteBackup(string path)
+    {
+        var full = Path.GetFullPath(path);
+        lock (Gate)
+        {
+            TryDelete(full + ".bak");
+            DeleteTemps(full);
+        }
     }
 
     /// <summary>Copies a stream while enforcing a hard byte limit (guards against decompression bombs).</summary>
@@ -56,5 +100,26 @@ internal static class AtomicFile
 
             await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
         }
+    }
+
+    private static void DeleteTemps(string full)
+    {
+        var dir = Path.GetDirectoryName(full);
+        var fileName = Path.GetFileName(full);
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            return;
+
+        foreach (var file in Directory.EnumerateFiles(dir))
+        {
+            var name = Path.GetFileName(file);
+            if (name.StartsWith(fileName + ".", StringComparison.Ordinal) &&
+                name.EndsWith(".tmp", StringComparison.Ordinal))
+                TryDelete(file);
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { }
     }
 }

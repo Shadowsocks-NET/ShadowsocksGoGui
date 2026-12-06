@@ -293,8 +293,10 @@ public static class RuleSetService
     public static bool Delete(RuleSetInfo info)
     {
         _sets.RemoveAll(s => s.Kind == info.Kind && s.Name == info.Name);
-        try { if (File.Exists(info.Path)) File.Delete(info.Path); } catch { }
+        if (!string.IsNullOrWhiteSpace(info.Path))
+            AtomicFile.Delete(info.Path);
         Save();
+        AtomicFile.DeleteBackup(AppPaths.RuleLibraryFile);
         return true;
     }
 

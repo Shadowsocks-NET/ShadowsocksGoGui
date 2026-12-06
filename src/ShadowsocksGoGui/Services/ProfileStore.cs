@@ -97,7 +97,9 @@ public static class ProfileStore
     public static string Copy(string sourceName, string newName)
     {
         var target = UniqueName(newName);
-        File.Copy(PathFor(sourceName), PathFor(target), false);
+        var targetPath = PathFor(target);
+        File.Copy(PathFor(sourceName), targetPath, false);
+        AtomicFile.DeleteBackup(targetPath);
         return target;
     }
 
@@ -106,18 +108,25 @@ public static class ProfileStore
         var target = UniqueName(newName);
         if (AppPaths.SanitizeFileName(oldName) == target)
             return target;
-        File.Move(PathFor(oldName), PathFor(target));
+
+        var oldPath = PathFor(oldName);
+        var targetPath = PathFor(target);
+        File.Move(oldPath, targetPath);
+        AtomicFile.DeleteBackup(oldPath);
+        AtomicFile.DeleteBackup(targetPath);
         return target;
     }
 
-    public static void Delete(string name) => File.Delete(PathFor(name));
+    public static void Delete(string name) => AtomicFile.Delete(PathFor(name));
 
     public static string Import(string sourcePath)
     {
         var cfg = ConfigJson.Load(sourcePath); // validate before accepting
         _ = cfg;
         var name = UniqueName(Path.GetFileNameWithoutExtension(sourcePath));
-        File.Copy(sourcePath, PathFor(name), false);
+        var targetPath = PathFor(name);
+        File.Copy(sourcePath, targetPath, false);
+        AtomicFile.DeleteBackup(targetPath);
         return name;
     }
 

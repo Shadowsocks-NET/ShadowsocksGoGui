@@ -113,6 +113,9 @@ public static class SubscriptionService
     {
         _subs.RemoveAll(s => s.Id == info.Id);
         Save();
+        // Do not leave the removed subscription, including its node passwords, in the
+        // previous-version backup.
+        AtomicFile.DeleteBackup(AppPaths.SubscriptionsFile);
     }
 
     public static async Task<(bool Ok, string Message)> UpdateAsync(
@@ -292,8 +295,12 @@ public static class SubscriptionService
                 body = body[..hash];
             }
             var query = body.IndexOf('?');
+            var queryText = "";
             if (query >= 0)
+            {
+                queryText = body[(query + 1)..];
                 body = body[..query];
+            }
 
             string method;
             string password;
@@ -315,7 +322,7 @@ public static class SubscriptionService
                 if (colon < 0) return null;
                 method = userInfo[..colon];
                 password = userInfo[(colon + 1)..];
-                hostPort = body[(at + 1)..];
+                hostPort = body[(at + 1)..].TrimEnd('/');
             }
             else
             {
@@ -329,7 +336,7 @@ public static class SubscriptionService
                 if (colon < 0) return null;
                 method = userInfo[..colon];
                 password = userInfo[(colon + 1)..];
-                hostPort = decoded[(at2 + 1)..];
+                hostPort = decoded[(at2 + 1)..].TrimEnd('/');
             }
 
             string host;
@@ -352,13 +359,38 @@ public static class SubscriptionService
             }
 
             var node = BuildNode(fragment, method, host, port, password);
-            if (node is not null) node.Uri = uri;
+            if (node is not null)
+            {
+                node.Uri = uri;
+                var plugin = GetQueryParameter(queryText, "plugin");
+                if (plugin is not null)
+                {
+                    // shadowsocks-go does not load SIP003 plugins. Keep the node visible so
+                    // the user can see it, but never import it as a usable client.
+                    node.Supported = false;
+                    node.Note = "Plugin " + (plugin.Length > 0 ? plugin : "(unspecified)") +
+                                " is not supported by shadowsocks-go.";
+                }
+            }
             return node;
         }
         catch
         {
             return null;
         }
+    }
+
+    private static string? GetQueryParameter(string query, string name)
+    {
+        foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = part.IndexOf('=');
+            var key = eq >= 0 ? part[..eq] : part;
+            if (!string.Equals(Uri.UnescapeDataString(key), name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            return eq >= 0 ? Uri.UnescapeDataString(part[(eq + 1)..]) : "";
+        }
+        return null;
     }
 
     public static string BuildSsUri(SubscriptionNode node)
