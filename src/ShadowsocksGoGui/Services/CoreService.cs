@@ -45,6 +45,7 @@ public sealed class CoreService
 {
     private readonly object _gate = new();
     private Process? _process;
+    private volatile bool _keepSystemProxyOnExit;
     private readonly List<string> _log = new();
     private const int MaxLogLines = 2000;
 
@@ -237,13 +238,14 @@ public sealed class CoreService
         }
     }
 
-    public async Task<CoreRunResult> StartAsync(string exePath, string configPath, string logLevel, CancellationToken ct = default)
+    public async Task<CoreRunResult> StartAsync(string exePath, string configPath, string logLevel, SystemProxyService.ProxyEndpoint? proxyEndpoint = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
             return new CoreRunResult { Success = false, Message = "shadowsocks-go executable not found. Set its path in Settings." };
         if (IsRunning)
             return new CoreRunResult { Success = false, Message = "Already running." };
 
+        _keepSystemProxyOnExit = false;
         var psi = CreateCoreStartInfo(exePath);
         psi.ArgumentList.Add("-confPath");
         psi.ArgumentList.Add(configPath);
@@ -261,6 +263,8 @@ public sealed class CoreService
             process.Exited += (_, _) =>
             {
                 AppendLog($"[core] process exited (code {process.ExitCode})");
+                if (!_keepSystemProxyOnExit)
+                    SystemProxyService.Disable();
                 StateChanged?.Invoke(this, EventArgs.Empty);
             };
 
@@ -292,6 +296,21 @@ public sealed class CoreService
                     Message = $"shadowsocks-go exited immediately (code {code}). Check the log for details.",
                 };
             }
+
+            if (proxyEndpoint is null)
+                SystemProxyService.Disable();
+            else
+                SystemProxyService.Enable(proxyEndpoint);
+            if (process.HasExited)
+            {
+                SystemProxyService.Disable();
+                return new CoreRunResult
+                {
+                    Success = false,
+                    Message = $"shadowsocks-go exited immediately (code {process.ExitCode}). Check the log for details.",
+                };
+            }
+
             return new CoreRunResult { Success = true, Message = "Running." };
         }
         catch (Exception ex)
@@ -301,8 +320,9 @@ public sealed class CoreService
         }
     }
 
-    public async Task StopAsync()
+    public async Task StopAsync(bool keepSystemProxy = false)
     {
+        _keepSystemProxyOnExit = keepSystemProxy;
         Process? p;
         lock (_gate) p = _process;
         if (p is null || p.HasExited)
@@ -312,6 +332,8 @@ public sealed class CoreService
                 if (ReferenceEquals(_process, p))
                     _process = null;
             }
+            if (!keepSystemProxy)
+                SystemProxyService.Disable();
             return;
         }
 
@@ -333,6 +355,8 @@ public sealed class CoreService
                 if (ReferenceEquals(_process, p))
                     _process = null;
             }
+            if (!keepSystemProxy)
+                SystemProxyService.Disable();
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }

@@ -43,6 +43,7 @@ public partial class App : Application
                 {
                     AppHost.SaveCurrent();
                     try { AppHost.Core.StopAsync().GetAwaiter().GetResult(); } catch { }
+                    SystemProxyService.Disable();
                 };
                 Diag.Log("App.Initialize: MainWindow created");
             }

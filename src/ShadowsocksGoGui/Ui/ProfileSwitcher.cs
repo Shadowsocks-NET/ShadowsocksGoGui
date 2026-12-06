@@ -28,6 +28,7 @@ public static class ProfileSwitcher
             return new ProfileSwitchOutcome(false, new CoreStartOutcome(false));
 
         await Gate.WaitAsync();
+        var proxyTransferred = false;
         try
         {
             var wasRunning = AppHost.Core.IsRunning;
@@ -36,7 +37,7 @@ public static class ProfileSwitcher
             if (wasRunning)
             {
                 status?.Invoke(Loc.T("ui.switchingProfile"));
-                await AppHost.Core.StopAsync();
+                await AppHost.Core.StopAsync(keepSystemProxy: true);
             }
 
             AppHost.SelectProfile(name);
@@ -45,10 +46,13 @@ public static class ProfileSwitcher
                 return new ProfileSwitchOutcome(false, new CoreStartOutcome(false));
 
             var start = await StartCurrentCoreAsync(owner, status);
+            proxyTransferred = start.Started;
             return new ProfileSwitchOutcome(true, start);
         }
         finally
         {
+            if (!proxyTransferred && !AppHost.Core.IsRunning)
+                SystemProxyService.Disable();
             Gate.Release();
         }
     }
@@ -104,7 +108,8 @@ public static class ProfileSwitcher
         }
 
         status?.Invoke(Loc.T("ui.starting"));
-        var result = await AppHost.Core.StartAsync(core, ProfileStore.PathFor(name), AppHost.Settings.LogLevel);
+        var proxyEndpoint = AppHost.Settings.SyncSystemProxy ? SystemProxyService.ResolveEndpoint(cfg) : null;
+        var result = await AppHost.Core.StartAsync(core, ProfileStore.PathFor(name), AppHost.Settings.LogLevel, proxyEndpoint);
         if (!result.Success)
         {
             if (owner is not null)

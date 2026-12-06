@@ -408,8 +408,9 @@ public sealed class HomePage : UserControl, IDisposable
         _lastUpdate.Text = "";
         var cfg = AppHost.CurrentConfig;
         _updating = true;
-        _serverCombo.ItemsSource = cfg?.Servers.Select(s => s.Name).ToList() ?? new List<string>();
-        _serverCombo.SelectedIndex = _serverCombo.ItemCount > 0 ? 0 : -1;
+        var names = cfg?.Servers.Select(s => s.Name).ToList() ?? new List<string>();
+        _serverCombo.ItemsSource = names;
+        _serverCombo.SelectedItem = DefaultServerName(cfg, names);
         _updating = false;
 
         if (cfg is null)
@@ -439,8 +440,27 @@ public sealed class HomePage : UserControl, IDisposable
         var current = _serverCombo.SelectedItem as string;
         _updating = true;
         _serverCombo.ItemsSource = names;
-        _serverCombo.SelectedItem = current is not null && names.Contains(current) ? current : names.FirstOrDefault();
+        _serverCombo.SelectedItem = current is not null && names.Contains(current) ? current : DefaultServerName(AppHost.CurrentConfig, names);
         _updating = false;
+    }
+
+    private static string? DefaultServerName(ConfigFile? cfg, IReadOnlyList<string> names)
+    {
+        var httpName = cfg?.Servers
+            .FirstOrDefault(s => string.Equals(s.Protocol, Protocols.Http, StringComparison.OrdinalIgnoreCase))?.Name;
+        if (httpName is null)
+        {
+            var namedHttp = names.FirstOrDefault(n => string.Equals(n, "http", StringComparison.OrdinalIgnoreCase));
+            if (namedHttp is not null)
+                return namedHttp;
+        }
+        else
+        {
+            var match = names.FirstOrDefault(n => string.Equals(n, httpName, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+                return match;
+        }
+        return names.FirstOrDefault();
     }
 
     private async Task RefreshStatsAsync(bool clear)

@@ -24,6 +24,7 @@ public sealed class AppSettings : ObservableObject
     private bool _startMinimized;
     private bool _autoStartAtLogin;
     private bool _autoConnectOnStartup;
+    private bool _syncSystemProxy = OperatingSystem.IsWindows();
     private string _startupProfileMode = "last";
     private string _startupProfile = "";
 
@@ -43,6 +44,7 @@ public sealed class AppSettings : ObservableObject
     public bool StartMinimized { get => _startMinimized; set { if (SetProperty(ref _startMinimized, value)) AppSettingsStore.RequestSave(); } }
     public bool AutoStartAtLogin { get => _autoStartAtLogin; set { if (SetProperty(ref _autoStartAtLogin, value)) AppSettingsStore.RequestSave(); } }
     public bool AutoConnectOnStartup { get => _autoConnectOnStartup; set { if (SetProperty(ref _autoConnectOnStartup, value)) AppSettingsStore.RequestSave(); } }
+    public bool SyncSystemProxy { get => _syncSystemProxy; set { if (SetProperty(ref _syncSystemProxy, value)) AppSettingsStore.RequestSave(); } }
     public string StartupProfileMode { get => _startupProfileMode; set { if (SetProperty(ref _startupProfileMode, value ?? "last")) AppSettingsStore.RequestSave(); } }
     public string StartupProfile { get => _startupProfile; set { if (SetProperty(ref _startupProfile, value ?? "")) AppSettingsStore.RequestSave(); } }
 }

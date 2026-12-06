@@ -41,6 +41,7 @@ public sealed class SettingsPage : UserControl, IDisposable
     private readonly CheckBox _startMinimized = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _autoStart = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _autoConnect = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _syncProxy = new() { Classes = { "field" }, Content = "" };
     private readonly ComboBox _startupMode = new() { Classes = { "field" } };
     private readonly ComboBox _startupProfile = new() { Classes = { "field" } };
     private readonly CancellationTokenSource _appUpdateCts = new();
@@ -122,6 +123,8 @@ public sealed class SettingsPage : UserControl, IDisposable
         _autoStart.IsEnabled = StartupService.IsSupported;
         _autoStart.IsChecked = StartupService.IsSupported && StartupService.IsEnabled;
         _autoConnect.IsChecked = s.AutoConnectOnStartup;
+        _syncProxy.IsEnabled = SystemProxyService.IsSupported;
+        _syncProxy.IsChecked = SystemProxyService.IsSupported && s.SyncSystemProxy;
 
         _startupMode.Items.Clear();
         _startupMode.Items.Add(new ComboBoxItem { Content = Loc.T("settings.startupLast"), Tag = "last" });
@@ -309,6 +312,20 @@ public sealed class SettingsPage : UserControl, IDisposable
             if (!_loading)
                 AppHost.Settings.AutoConnectOnStartup = _autoConnect.IsChecked == true;
         };
+        _syncProxy.IsCheckedChanged += (_, _) =>
+        {
+            if (_loading)
+                return;
+            var enabled = _syncProxy.IsChecked == true;
+            AppHost.Settings.SyncSystemProxy = enabled;
+            if (!enabled)
+            {
+                SystemProxyService.Disable();
+                return;
+            }
+            if (AppHost.Core.IsRunning && AppHost.CurrentConfig is { } cfg)
+                SystemProxyService.Enable(SystemProxyService.ResolveEndpoint(cfg));
+        };
         _startupMode.SelectionChanged += (_, _) =>
         {
             if (_loading || _startupMode.SelectedItem is not ComboBoxItem item || item.Tag is not string mode)
@@ -341,6 +358,10 @@ public sealed class SettingsPage : UserControl, IDisposable
             : Loc.T("settings.autoStartUnsupported")));
         body.Children.Add(Line(Loc.T("settings.autoConnect"), _autoConnect));
         body.Children.Add(UiKit.Caption(Loc.T("settings.autoConnectHint")));
+        body.Children.Add(Line(Loc.T("settings.syncProxy"), _syncProxy));
+        body.Children.Add(UiKit.Caption(SystemProxyService.IsSupported
+            ? Loc.T("settings.syncProxyHint")
+            : Loc.T("settings.syncProxyUnsupported")));
         body.Children.Add(UiKit.Separator());
         body.Children.Add(UiKit.Text(Loc.T("settings.startupProfile"), "fieldLabel"));
         var profileRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
