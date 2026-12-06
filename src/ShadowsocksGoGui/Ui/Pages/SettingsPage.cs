@@ -488,6 +488,7 @@ public sealed class SettingsPage : UserControl, IDisposable
         body.Children.Add(UiKit.SectionHeader("settings.runtime"));
         body.Children.Add(UiKit.Text(Loc.T("settings.logLevel"), "fieldLabel"));
         body.Children.Add(_logLevel);
+        body.Children.Add(UiKit.Caption(Loc.T("settings.logLevelHint")));
         body.Children.Add(UiKit.Text(Loc.T("settings.statsRefresh"), "fieldLabel"));
         body.Children.Add(_refresh);
         body.Children.Add(Line(Loc.T("settings.confirmDelete"), _confirmDelete));

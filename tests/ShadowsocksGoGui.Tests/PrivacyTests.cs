@@ -1,0 +1,103 @@
+using ShadowsocksGoGui.Services;
+using Xunit;
+
+namespace ShadowsocksGoGui.Tests;
+
+public class PrivacyTests
+{
+    [Fact]
+    public void RedactUrl_HidesPathAndQuery()
+    {
+        var redacted = PrivacyText.RedactUrl("https://example.com/api/v1/sub/secret-token?token=abc");
+
+        Assert.Equal("https://example.com/…?…", redacted);
+        Assert.DoesNotContain("secret-token", redacted);
+        Assert.DoesNotContain("abc", redacted);
+    }
+
+    [Fact]
+    public void SourceLabel_ReturnsHostForUrlsAndFileNameForPaths()
+    {
+        Assert.Equal("example.com", PrivacyText.SourceLabel("https://example.com/rules.txt?sig=secret"));
+        Assert.Equal("rules.txt", PrivacyText.SourceLabel("/home/user/rules.txt"));
+    }
+
+    [Theory]
+    [InlineData("""{"level":"info","targetAddress":"example.com:443","username":"alice"}""")]
+    [InlineData("""level=info targetAddress=example.com:443 username=alice""")]
+    public void RedactLogLine_RemovesTargetAndUser(string line)
+    {
+        var redacted = PrivacyText.RedactLogLine(line);
+
+        Assert.DoesNotContain("example.com", redacted);
+        Assert.DoesNotContain("alice", redacted);
+        Assert.Contains("<redacted>", redacted);
+    }
+
+    [Theory]
+    [InlineData("http://example.com/sub")]
+    [InlineData("ftp://example.com/sub")]
+    [InlineData("/relative/path")]
+    [InlineData("")]
+    public void TryParseHttps_RejectsNonHttps(string url)
+    {
+        Assert.False(SafeHttp.TryParseHttps(url, out _, out _));
+    }
+
+    [Fact]
+    public void TryParseHttps_AcceptsHttps()
+    {
+        Assert.True(SafeHttp.TryParseHttps("https://example.com/sub?token=x", out var uri, out _));
+        Assert.Equal("example.com", uri.Host);
+    }
+
+    [Fact]
+    public void ProtectedFile_RoundtripsSubscriptions()
+    {
+        const string plaintext = """{"subscriptions":[]}""";
+
+        var stored = ProtectedFile.Protect(plaintext);
+
+        if (OperatingSystem.IsWindows())
+            Assert.NotEqual(plaintext, stored);
+        Assert.Equal(plaintext, ProtectedFile.Unprotect(stored));
+        Assert.Equal(plaintext, ProtectedFile.Unprotect(plaintext));
+    }
+
+    [Fact]
+    public void UnsupportedNodes_DoNotKeepSecrets()
+    {
+        const string payload = """
+            {
+              "servers": [
+                {
+                  "name": "plugin-node",
+                  "method": "2022-blake3-aes-128-gcm",
+                  "server": "example.com",
+                  "server_port": 8388,
+                  "password": "AAECAwQFBgcICQoLDA0ODw==",
+                  "plugin": "obfs-local"
+                },
+                {
+                  "name": "legacy",
+                  "method": "aes-256-gcm",
+                  "server": "legacy.example.com",
+                  "server_port": 8389,
+                  "password": "AAECAwQFBgcICQoLDA0ODw=="
+                }
+              ]
+            }
+            """;
+
+        var (nodes, skipped, error) = SubscriptionService.ParseSubscription(payload);
+
+        Assert.Null(error);
+        Assert.Equal(0, skipped);
+        Assert.All(nodes, n =>
+        {
+            Assert.False(n.Supported);
+            Assert.Equal("", n.Password);
+            Assert.Empty(n.IdentityPsks);
+        });
+    }
+}

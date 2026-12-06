@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 
 namespace ShadowsocksGoGui.Services;
@@ -119,7 +121,7 @@ public static class SingleInstanceService
                     PipeDirection.In,
                     1,
                     PipeTransmissionMode.Byte,
-                    PipeOptions.None);
+                    PipeOptions.CurrentUserOnly);
                 server.WaitForConnection();
                 _ = server.ReadByte();
 
@@ -141,10 +143,9 @@ public static class SingleInstanceService
     private static string BuildName()
     {
         using var process = Process.GetCurrentProcess();
-        var user = Environment.UserName;
-        var cleanUser = new string(user.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').ToArray());
-        if (cleanUser.Length == 0)
-            cleanUser = "user";
-        return $"ShadowsocksGoGui-{cleanUser}-{process.SessionId}";
+        // Do not put the Windows account name in a world-enumerable pipe name.
+        var userHash = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(Environment.UserName)))[..12];
+        return $"ShadowsocksGoGui-{userHash}-{process.SessionId}";
     }
 }
