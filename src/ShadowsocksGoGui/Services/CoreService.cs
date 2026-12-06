@@ -45,6 +45,7 @@ public sealed class CoreService
 {
     private readonly object _gate = new();
     private Process? _process;
+    private volatile bool _keepSystemProxyOnExit;
     private readonly List<string> _log = new();
     private const int MaxLogLines = 2000;
 
@@ -117,19 +118,60 @@ public sealed class CoreService
         return "";
     }
 
+    /// <summary>
+    /// Returns the directory that contains the configured core executable.
+    /// Relative paths in a core configuration are resolved against this directory.
+    /// </summary>
+    public static string GetCoreDirectory(AppSettings settings) =>
+        GetCoreDirectory(LocateExecutable(settings));
+
+    public static string GetCoreDirectory(string exePath) =>
+        ResolveExecutableDirectory(exePath) ?? AppContext.BaseDirectory;
+
+    private static string? ResolveExecutableDirectory(string exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath))
+            return null;
+        try
+        {
+            var directory = Path.GetDirectoryName(Path.GetFullPath(exePath));
+            return !string.IsNullOrEmpty(directory) && Directory.Exists(directory) ? directory : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Creates the start info for the core and pins its working directory to the
+    /// core executable's folder. When the GUI is launched from the Windows startup
+    /// entry, the current directory is typically System32, so core-relative paths
+    /// such as maxmind-geoip/Country.mmdb would otherwise fail to resolve.
+    /// </summary>
+    private static ProcessStartInfo CreateCoreStartInfo(string exePath)
+    {
+        var psi = new ProcessStartInfo(exePath)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+
+        if (ResolveExecutableDirectory(exePath) is { } directory)
+            psi.WorkingDirectory = directory;
+
+        return psi;
+    }
+
     public static async Task<string> GetVersionAsync(string exePath, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
             return "";
         try
         {
-            var psi = new ProcessStartInfo(exePath)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
+            var psi = CreateCoreStartInfo(exePath);
             psi.ArgumentList.Add("-version");
 
             using var p = Process.Start(psi);
@@ -165,13 +207,7 @@ public sealed class CoreService
             return (false, "shadowsocks-go executable not found.");
         try
         {
-            var psi = new ProcessStartInfo(exePath)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
+            var psi = CreateCoreStartInfo(exePath);
             psi.ArgumentList.Add("-confPath");
             psi.ArgumentList.Add(configPath);
             psi.ArgumentList.Add("-testConf");
@@ -208,20 +244,15 @@ public sealed class CoreService
         }
     }
 
-    public async Task<CoreRunResult> StartAsync(string exePath, string configPath, string logLevel, CancellationToken ct = default)
+    public async Task<CoreRunResult> StartAsync(string exePath, string configPath, string logLevel, SystemProxyService.ProxyEndpoint? proxyEndpoint = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
             return new CoreRunResult { Success = false, Message = "shadowsocks-go executable not found. Set its path in Settings." };
         if (IsRunning)
             return new CoreRunResult { Success = false, Message = "Already running." };
 
-        var psi = new ProcessStartInfo(exePath)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        _keepSystemProxyOnExit = false;
+        var psi = CreateCoreStartInfo(exePath);
         psi.ArgumentList.Add("-confPath");
         psi.ArgumentList.Add(configPath);
         psi.ArgumentList.Add("-zapConf");
@@ -238,6 +269,8 @@ public sealed class CoreService
             process.Exited += (_, _) =>
             {
                 AppendLog($"[core] process exited (code {process.ExitCode})");
+                if (!_keepSystemProxyOnExit)
+                    SystemProxyService.Disable();
                 StateChanged?.Invoke(this, EventArgs.Empty);
             };
 
@@ -269,6 +302,21 @@ public sealed class CoreService
                     Message = $"shadowsocks-go exited immediately (code {code}). Check the log for details.",
                 };
             }
+
+            if (proxyEndpoint is null)
+                SystemProxyService.Disable();
+            else
+                SystemProxyService.Enable(proxyEndpoint);
+            if (process.HasExited)
+            {
+                SystemProxyService.Disable();
+                return new CoreRunResult
+                {
+                    Success = false,
+                    Message = $"shadowsocks-go exited immediately (code {process.ExitCode}). Check the log for details.",
+                };
+            }
+
             return new CoreRunResult { Success = true, Message = "Running." };
         }
         catch (Exception ex)
@@ -302,8 +350,9 @@ public sealed class CoreService
         }
     }
 
-    public async Task StopAsync()
+    public async Task StopAsync(bool keepSystemProxy = false)
     {
+        _keepSystemProxyOnExit = keepSystemProxy;
         Process? p;
         lock (_gate) p = _process;
         if (p is null || p.HasExited)
@@ -313,6 +362,8 @@ public sealed class CoreService
                 if (ReferenceEquals(_process, p))
                     _process = null;
             }
+            if (!keepSystemProxy)
+                SystemProxyService.Disable();
             return;
         }
 
@@ -334,6 +385,8 @@ public sealed class CoreService
                 if (ReferenceEquals(_process, p))
                     _process = null;
             }
+            if (!keepSystemProxy)
+                SystemProxyService.Disable();
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }

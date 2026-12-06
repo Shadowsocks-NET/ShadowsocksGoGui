@@ -170,9 +170,8 @@ public static class AppHost
     public static string? CurrentProfilePath =>
         string.IsNullOrEmpty(CurrentProfileName) ? null : ProfileStore.PathFor(CurrentProfileName);
 
-    /// <summary>Directory that relative paths inside a profile resolve against.</summary>
-    public static string? CurrentProfileDirectory =>
-        string.IsNullOrEmpty(CurrentProfileName) ? null : AppPaths.ProfilesDir;
+    /// <summary>Directory against which relative paths in core profiles are resolved.</summary>
+    public static string CoreDirectory => CoreService.GetCoreDirectory(Settings);
 
     public static void CreateProfile(string name, ProfileTemplate template)
     {

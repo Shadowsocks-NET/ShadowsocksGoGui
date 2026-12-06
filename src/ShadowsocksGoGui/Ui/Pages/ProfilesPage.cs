@@ -345,7 +345,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
         if (_config is null)
             return;
 
-        var issues = ConfigValidator.Validate(_config, AppPaths.ProfilesDir);
+        var issues = ConfigValidator.Validate(_config, AppHost.CoreDirectory);
         var errors = issues.Count(i => i.Severity == IssueSeverity.Error);
         var warnings = issues.Count(i => i.Severity == IssueSeverity.Warning);
 
@@ -521,7 +521,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
     {
         if (_config is null || Window is null)
             return;
-        var issues = ConfigValidator.Validate(_config, AppPaths.ProfilesDir);
+        var issues = ConfigValidator.Validate(_config, AppHost.CoreDirectory);
         if (issues.Count == 0)
         {
             await Dialogs.InfoAsync(Window, Loc.T("profiles.validationTitle"), Loc.T("v.ok"));

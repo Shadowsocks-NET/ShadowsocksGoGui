@@ -46,6 +46,7 @@ public partial class App : Application
                     try { AppHost.SaveCurrent(); } catch (Exception ex) { Diag.Exception("App.Exit.Save", ex); }
                     AppSettingsStore.Flush();
                     AppHost.Core.KillIfRunning();
+                    SystemProxyService.Disable();
                 };
                 Diag.Log("App.Initialize: MainWindow created");
             }
