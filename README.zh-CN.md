@@ -48,7 +48,7 @@ macOS 资产未签名/未公证，首次运行可能需要右键选择“打开�
 - **域名与 IP 规则 / Domain & Prefix Sets**：维护全局域名集和 IP 前缀集，支持在线下载常用规则源、
   从本地文件导入、新建空规则集、编辑来源与预览；下载时自动把 v2ray 的
   `domain:`/`full:`/`regex:` 归一化为 ss-go 的 `suffix:`/`domain:`/`regexp:`。
-- **订阅 / Subscriptions**：支持 SIP008 JSON、Base64 节点列表和 `ss://` 链接；在线更新、全部更新、
+- **订阅 / Subscriptions**：支持 SIP008 JSON 订阅；在线更新、全部更新、
   节点可用性标记，以及把节点添加为客户端、合并为客户端组或直接新建 profile。
   ss-go v1.15 只实现 Shadowsocks 2022，经典 AEAD 节点会标记为不可用。
 - **设置 / Settings**：核心路径（留空时自动在数据目录 `core/`、程序目录和 `PATH` 中查找）、

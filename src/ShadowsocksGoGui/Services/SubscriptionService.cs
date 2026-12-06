@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -20,7 +19,6 @@ public sealed class SubscriptionNode
     public string Server { get; set; } = "";
     public int Port { get; set; }
     public string Password { get; set; } = "";
-    public string Uri { get; set; } = "";
     public bool Supported { get; set; }
     public string Note { get; set; } = "";
 
@@ -163,72 +161,51 @@ public static class SubscriptionService
         if (trimmed.Length == 0)
             return (nodes, skipped, "Empty response.");
 
-        // SIP008 JSON
-        if (trimmed.StartsWith('{') || trimmed.StartsWith('['))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(trimmed);
-                var root = doc.RootElement;
-                JsonElement servers;
-                if (root.ValueKind == JsonValueKind.Array)
-                    servers = root;
-                else if (root.TryGetProperty("servers", out var s))
-                    servers = s;
-                else
-                    return (nodes, skipped, "Unrecognized JSON subscription.");
+        // SIP008 JSON is the only supported subscription format. Link lists and
+        // base64-encoded node lists are intentionally not imported.
+        if (!trimmed.StartsWith('{') && !trimmed.StartsWith('['))
+            return (nodes, skipped, Loc.T("subs.onlySip008"));
 
-                foreach (var e in servers.EnumerateArray())
+        try
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            var root = doc.RootElement;
+            JsonElement servers;
+            if (root.ValueKind == JsonValueKind.Array)
+                servers = root;
+            else if (root.TryGetProperty("servers", out var s))
+                servers = s;
+            else
+                return (nodes, skipped, "Unrecognized JSON subscription.");
+
+            foreach (var e in servers.EnumerateArray())
+            {
+                var method = GetString(e, "method");
+                var server = GetString(e, "server");
+                var port = GetInt(e, "server_port");
+                var password = GetString(e, "password");
+                var remarks = GetString(e, "remarks");
+                if (remarks.Length == 0) remarks = GetString(e, "name");
+                var plugin = GetString(e, "plugin");
+                var node = BuildNode(remarks, method, server, port, password);
+                if (node is null)
                 {
-                    var method = GetString(e, "method");
-                    var server = GetString(e, "server");
-                    var port = GetInt(e, "server_port");
-                    var password = GetString(e, "password");
-                    var remarks = GetString(e, "remarks");
-                    if (remarks.Length == 0) remarks = GetString(e, "name");
-                    var plugin = GetString(e, "plugin");
-                    var node = BuildNode(remarks, method, server, port, password);
-                    if (node is null) continue;
-                    if (plugin.Length > 0)
-                    {
-                        node.Supported = false;
-                        node.Note = "Plugin " + plugin + " is not supported by shadowsocks-go.";
-                    }
-                    nodes.Add(node);
+                    skipped++;
+                    continue;
                 }
-                return (nodes, skipped, null);
+                if (plugin.Length > 0)
+                {
+                    node.Supported = false;
+                    node.Note = "Plugin " + plugin + " is not supported by shadowsocks-go.";
+                }
+                nodes.Add(node);
             }
-            catch (Exception ex)
-            {
-                return (nodes, skipped, "Invalid JSON: " + ex.Message);
-            }
+            return (nodes, skipped, null);
         }
-
-        var payload = trimmed;
-        if (!payload.Contains("ss://", StringComparison.OrdinalIgnoreCase))
+        catch (Exception ex)
         {
-            var decoded = TryBase64Text(payload);
-            if (decoded is not null)
-                payload = decoded;
+            return (nodes, skipped, "Invalid JSON: " + ex.Message);
         }
-
-        foreach (var rawLine in payload.Split('\n'))
-        {
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#')) continue;
-            if (line.StartsWith("ss://", StringComparison.OrdinalIgnoreCase))
-            {
-                var node = ParseSsUri(line);
-                if (node is not null) nodes.Add(node);
-                else skipped++;
-            }
-            else if (line.Contains("://", StringComparison.Ordinal))
-            {
-                skipped++;
-            }
-        }
-
-        return (nodes, skipped, null);
     }
 
     private static string GetString(JsonElement e, string name) =>
@@ -278,161 +255,7 @@ public static class SubscriptionService
             node.Note = $"shadowsocks-go implements Shadowsocks 2022 only; '{method}' is a legacy method.";
         }
 
-        node.Uri = BuildSsUri(node);
         return node;
-    }
-
-    public static SubscriptionNode? ParseSsUri(string uri)
-    {
-        try
-        {
-            var body = uri[5..];
-            var fragment = "";
-            var hash = body.IndexOf('#');
-            if (hash >= 0)
-            {
-                fragment = Uri.UnescapeDataString(body[(hash + 1)..]);
-                body = body[..hash];
-            }
-            var query = body.IndexOf('?');
-            var queryText = "";
-            if (query >= 0)
-            {
-                queryText = body[(query + 1)..];
-                body = body[..query];
-            }
-
-            string method;
-            string password;
-            string hostPort;
-
-            var at = body.LastIndexOf('@');
-            if (at >= 0)
-            {
-                var userInfo = Uri.UnescapeDataString(body[..at]);
-                if (!userInfo.Contains(':'))
-                {
-                    // SIP002 puts base64url("method:password") in the userinfo, which has no
-                    // colon of its own, so it has to be decoded before splitting.
-                    var decodedUserInfo = DecodeBase64(userInfo);
-                    if (decodedUserInfo is not null && decodedUserInfo.Contains(':'))
-                        userInfo = decodedUserInfo;
-                }
-                var colon = userInfo.IndexOf(':');
-                if (colon < 0) return null;
-                method = userInfo[..colon];
-                password = userInfo[(colon + 1)..];
-                hostPort = body[(at + 1)..].TrimEnd('/');
-            }
-            else
-            {
-                // Legacy format: the whole body is base64("method:password@host:port").
-                var decoded = DecodeBase64(body);
-                if (decoded is null) return null;
-                var at2 = decoded.LastIndexOf('@');
-                if (at2 < 0) return null;
-                var userInfo = decoded[..at2];
-                var colon = userInfo.IndexOf(':');
-                if (colon < 0) return null;
-                method = userInfo[..colon];
-                password = userInfo[(colon + 1)..];
-                hostPort = decoded[(at2 + 1)..].TrimEnd('/');
-            }
-
-            string host;
-            int port;
-            if (hostPort.StartsWith('['))
-            {
-                var end = hostPort.IndexOf(']');
-                if (end < 0) return null;
-                host = hostPort[1..end];
-                var rest = hostPort[(end + 1)..];
-                if (!rest.StartsWith(':')) return null;
-                port = int.Parse(rest[1..]);
-            }
-            else
-            {
-                var colon = hostPort.LastIndexOf(':');
-                if (colon <= 0) return null;
-                host = hostPort[..colon];
-                port = int.Parse(hostPort[(colon + 1)..]);
-            }
-
-            var node = BuildNode(fragment, method, host, port, password);
-            if (node is not null)
-            {
-                node.Uri = uri;
-                var plugin = GetQueryParameter(queryText, "plugin");
-                if (plugin is not null)
-                {
-                    // shadowsocks-go does not load SIP003 plugins. Keep the node visible so
-                    // the user can see it, but never import it as a usable client.
-                    node.Supported = false;
-                    node.Note = "Plugin " + (plugin.Length > 0 ? plugin : "(unspecified)") +
-                                " is not supported by shadowsocks-go.";
-                }
-            }
-            return node;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static string? GetQueryParameter(string query, string name)
-    {
-        foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var eq = part.IndexOf('=');
-            var key = eq >= 0 ? part[..eq] : part;
-            if (!string.Equals(Uri.UnescapeDataString(key), name, StringComparison.OrdinalIgnoreCase))
-                continue;
-            return eq >= 0 ? Uri.UnescapeDataString(part[(eq + 1)..]) : "";
-        }
-        return null;
-    }
-
-    public static string BuildSsUri(SubscriptionNode node)
-    {
-        var userInfo = $"{node.Method}:{node.Password}";
-        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(userInfo))
-            .TrimEnd('=')
-            .Replace('+', '-')
-            .Replace('/', '_');
-        var host = node.Server.Contains(':') ? $"[{node.Server}]" : node.Server;
-        var name = string.IsNullOrWhiteSpace(node.Name) ? "" : "#" + Uri.EscapeDataString(node.Name);
-        return $"ss://{b64}@{host}:{node.Port}{name}";
-    }
-
-    /// <summary>Decodes base64 or base64url, tolerating missing padding. Returns null when invalid.</summary>
-    private static string? DecodeBase64(string s)
-    {
-        var clean = s.Trim();
-        if (clean.Length < 8) return null;
-        if (!Regex.IsMatch(clean, @"^[A-Za-z0-9+/\r\n=_\-]+$")) return null;
-        clean = clean.Replace("\r", "").Replace("\n", "").Replace('-', '+').Replace('_', '/');
-        switch (clean.Length % 4)
-        {
-            case 2: clean += "=="; break;
-            case 3: clean += "="; break;
-            case 1: return null;
-        }
-        try
-        {
-            return Encoding.UTF8.GetString(Convert.FromBase64String(clean));
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    /// <summary>Base64 blob that must contain at least one ss:// URI (a whole subscription payload).</summary>
-    private static string? TryBase64Text(string s)
-    {
-        var text = DecodeBase64(s);
-        return text is not null && text.Contains("ss://", StringComparison.OrdinalIgnoreCase) ? text : null;
     }
 
     // -----------------------------------------------------------------------

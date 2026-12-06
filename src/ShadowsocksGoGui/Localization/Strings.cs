@@ -41,7 +41,6 @@ public static class Strings
         ["ui.browse"] = T("浏览…", "Browse…"),
         ["ui.copy"] = T("复制", "Copy"),
         ["ui.copied"] = T("已复制", "Copied"),
-        ["ui.copyUri"] = T("复制链接", "Copy link"),
         ["ui.open"] = T("打开", "Open"),
         ["ui.openFolder"] = T("打开文件夹", "Open folder"),
         ["ui.sourceUrl"] = T("来源地址", "Source URL"),
@@ -128,7 +127,6 @@ public static class Strings
         ["ui.downloading"] = T("下载中 {0}%", "Downloading {0}%"),
         ["ui.bytesUnit"] = T("字节", "bytes"),
         ["ui.deleted"] = T("已删除", "Deleted"),
-        ["ui.copiedToClipboard"] = T("已复制到剪贴板", "Copied to clipboard"),
         ["ui.selectAll"] = T("全选", "Select all"),
         ["ui.done"] = T("完成", "Done"),
         ["ui.loadingProfile"] = T("正在读取配置…", "Loading profile…"),
@@ -300,7 +298,8 @@ public static class Strings
 
         // Subscriptions
         ["subs.title"] = T("订阅", "Subscriptions"),
-        ["subs.subtitle"] = T("支持 SIP008 JSON、Base64 节点列表与 ss:// 链接。", "Supports SIP008 JSON, base64 node lists and ss:// links."),
+        ["subs.subtitle"] = T("支持 SIP008 JSON 订阅。", "Supports SIP008 JSON subscriptions."),
+        ["subs.onlySip008"] = T("仅支持 SIP008 JSON 订阅。", "Only SIP008 JSON subscriptions are supported."),
         ["subs.add"] = T("添加订阅", "Add subscription"),
         ["subs.edit"] = T("编辑订阅", "Edit subscription"),
         ["subs.update"] = T("更新", "Update"),
