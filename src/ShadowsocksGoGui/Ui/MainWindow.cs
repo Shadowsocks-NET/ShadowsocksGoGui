@@ -120,9 +120,7 @@ public sealed class MainWindow : Window
                 Hide();
             }
             _ = RefreshCoreStatusAsync();
-            _ = StartupUpdateCheckAsync();
-            _ = StartupSubscriptionCheckAsync();
-            _ = StartupAutoConnectAsync();
+            _ = StartupSequenceAsync();
             _ = CleanupOldBackupAsync();
         };
         Closing += (_, e) =>
@@ -483,6 +481,21 @@ public sealed class MainWindow : Window
         {
             _versionBusy = false;
         }
+    }
+
+    private async Task StartupSequenceAsync()
+    {
+        // Connect first; never let update/subscription requests reveal the real IP before
+        // the proxy is actually up.
+        await StartupAutoConnectAsync();
+        if (!AppHost.Core.IsRunning)
+            return;
+
+        await Task.Delay(TimeSpan.FromSeconds(5));
+        if (AppHost.Settings.AutoCheckCoreUpdates)
+            _ = StartupUpdateCheckAsync();
+        if (AppHost.Settings.CheckSubscriptionUpdatesOnStartup)
+            _ = StartupSubscriptionCheckAsync();
     }
 
     private async Task StartupUpdateCheckAsync()

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -57,14 +56,6 @@ public static class SubscriptionService
     private static List<SubscriptionInfo> _subs = new();
     private static bool _loaded;
     public static event EventHandler? Changed;
-    private static readonly HttpClient Http = CreateHttp();
-
-    private static HttpClient CreateHttp()
-    {
-        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/1.0");
-        return c;
-    }
 
     public static IReadOnlyList<SubscriptionInfo> All()
     {
@@ -80,7 +71,8 @@ public static class SubscriptionService
         {
             if (File.Exists(AppPaths.SubscriptionsFile))
             {
-                var wrapper = JsonSerializer.Deserialize<Wrapper>(File.ReadAllText(AppPaths.SubscriptionsFile));
+                var wrapper = JsonSerializer.Deserialize<Wrapper>(
+                    ProtectedFile.Unprotect(File.ReadAllText(AppPaths.SubscriptionsFile)));
                 _subs = wrapper?.Subscriptions ?? new List<SubscriptionInfo>();
             }
         }
@@ -102,8 +94,10 @@ public static class SubscriptionService
         var json = JsonSerializer.Serialize(new Wrapper { Subscriptions = _subs },
             new JsonSerializerOptions { WriteIndented = true });
         // Node passwords are stored as-is, so keep the file private on Unix.
-        AtomicFile.WriteAllText(AppPaths.SubscriptionsFile, json);
+        AtomicFile.WriteAllText(AppPaths.SubscriptionsFile, ProtectedFile.Protect(json));
         AppPaths.RestrictFile(AppPaths.SubscriptionsFile);
+        // The previous version is a second plaintext copy of every URL and PSK.
+        AtomicFile.DeleteBackup(AppPaths.SubscriptionsFile);
         Changed?.Invoke(null, EventArgs.Empty);
     }
 
@@ -129,11 +123,17 @@ public static class SubscriptionService
     {
         if (string.IsNullOrWhiteSpace(info.Url))
             return (false, "No subscription URL.");
+        if (!SafeHttp.TryParseHttps(info.Url, out _, out _))
+        {
+            info.LastError = Loc.T("subs.httpsOnly");
+            Save();
+            return (false, info.LastError);
+        }
 
         try
         {
-            progress?.Report("Fetching " + info.Url);
-            var text = await Http.GetStringAsync(info.Url, ct);
+            progress?.Report(Loc.F("subs.fetchingHost", SafeHttp.DescribeHost(info.Url)));
+            var text = await SafeHttp.GetStringAsync(info.Url, ct);
             var (nodes, skipped, error) = ParseSubscription(text);
             if (error is not null)
             {
@@ -155,9 +155,9 @@ public static class SubscriptionService
         }
         catch (Exception ex)
         {
-            info.LastError = ex.Message;
+            info.LastError = PrivacyText.Scrub(info.Url, ex.Message);
             Save();
-            return (false, ex.Message);
+            return (false, info.LastError);
         }
     }
 
@@ -221,6 +221,12 @@ public static class SubscriptionService
                 node.Supported = false;
                 node.Note = "Plugin " + plugin + " is not supported by shadowsocks-go.";
             }
+            if (!node.Supported)
+            {
+                // Unsupported nodes can never be dialed; do not keep their keys around.
+                node.Password = "";
+                node.IdentityPsks.Clear();
+            }
             nodes.Add(node);
         }
         return (nodes, skipped, null);
@@ -269,6 +275,13 @@ public static class SubscriptionService
                     node.Supported = false;
                     node.Note = $"Every identity PSK must be base64 of {expected} bytes.";
                 }
+            }
+
+            if (!node.Supported)
+            {
+                // Legacy/unsupported methods never reach a profile; drop their secrets.
+                node.Password = "";
+                node.IdentityPsks.Clear();
             }
 
             nodes.Add(node);
