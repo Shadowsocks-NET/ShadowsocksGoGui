@@ -265,7 +265,6 @@ public static class ConfigValidator
             if (!domainSetNames.Add(ds.Name))
                 Err("v.dupDomainSet", "router.domainSets", ds.Name);
             if (ds.Type is not ("" or "text" or "gob"))
-            if (ds.Type is not ("" or "text" or "gob"))
                 Err("v.badSetType", "router.domainSets", ds.Name, ds.Type);
             WarnIfFileMissing(ds.Path, "router.domainSets", ds.Name, Warn, pathBase);
         }
