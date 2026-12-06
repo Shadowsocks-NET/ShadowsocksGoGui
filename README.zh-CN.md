@@ -43,11 +43,14 @@ macOS 资产未签名/未公证，首次运行可能需要右键选择“打开�
 - **配置文件 / Profiles**：任意数量 profile 的增删改、复制、重命名、导入、导出；按 section 编辑
   `servers`、`clients`、`clientGroups`、`dns`、`router`、`api`、`certs` 等所有字段；服务器/客户端/
   规则条目默认折叠，展开后按需构建表单；路由规则里的客户端从已定义客户端和客户端组的下拉框选择。
+- **可靠性 / Reliability**：profile、规则集、设置和订阅的写入采用原子替换，并保留 `.bak` 备份用于恢复；
+  删除或重命名 profile 时会一并清理备份。GUI 自更新在拿不到资产摘要或校验文件时拒绝安装。
 - **域名与 IP 规则 / Domain & Prefix Sets**：维护全局域名集和 IP 前缀集，支持在线下载常用规则源、
   从本地文件导入、新建空规则集、编辑来源与预览；下载时自动把 v2ray 的
   `domain:`/`full:`/`regex:` 归一化为 ss-go 的 `suffix:`/`domain:`/`regexp:`。
-- **订阅 / Subscriptions**：支持 SIP008 JSON、Base64 节点列表和 `ss://` 链接；在线更新、全部更新、
-  节点可用性标记，以及把节点添加为客户端、合并为客户端组或直接新建 profile。
+- **订阅 / Subscriptions**：支持 SIP008 JSON 订阅和 Shadowsocks Go 客户端配置（包括
+  `shadowsocks-uri-generator` 生成的 `clients` 格式）；在线更新、全部更新、节点可用性标记，
+  以及把节点添加为客户端、合并为客户端组或直接新建 profile。
   ss-go v1.15 只实现 Shadowsocks 2022，经典 AEAD 节点会标记为不可用。
 - **设置 / Settings**：核心路径（留空时自动在数据目录 `core/`、程序目录和 `PATH` 中查找）、
   版本检测、GitHub Releases 更新检查与自动下载、GUI 自身更新（下载 `tar.zst`、校验 SHA-256、
@@ -69,6 +72,12 @@ macOS 资产未签名/未公证，首次运行可能需要右键选择“打开�
 dotnet restore
 dotnet build src/ShadowsocksGoGui/ShadowsocksGoGui.csproj
 dotnet run --project src/ShadowsocksGoGui/ShadowsocksGoGui.csproj
+```
+
+单元测试（覆盖配置读写与原子替换、订阅解析、规则映射、版本比较）：
+
+```powershell
+dotnet test tests/ShadowsocksGoGui.Tests/ShadowsocksGoGui.Tests.csproj
 ```
 
 发布（以 Windows x64 为例，框架依赖模式）：
@@ -119,7 +128,7 @@ rules/prefixes/           # IP 前缀规则集
 rules/library.json        # 规则集元数据
 subscriptions/            # 订阅与解析出的节点
 core/                     # 自动下载的 ss-go 可执行文件
-gui.log                   # GUI 自身日志
+logs/gui.log               # GUI 自身日志
 settings.json             # GUI 设置（不写入 ss-go 配置）
 ```
 

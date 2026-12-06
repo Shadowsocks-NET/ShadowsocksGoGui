@@ -194,14 +194,13 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             return;
         }
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("2*,1.1*,1.6*,Auto,Auto") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("2*,1.1*,1.6*,Auto") };
         for (var i = 0; i < 5; i++)
             grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
         AddHeader(grid, 0, "subs.nodeName");
         AddHeader(grid, 1, "subs.method");
         AddHeader(grid, 2, "subs.server");
         AddHeader(grid, 3, "ui.info");
-        AddHeader(grid, 4, "");
 
         var row = 1;
         foreach (var node in sub.Nodes)
@@ -217,16 +216,13 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
                 Set(grid, UiKit.Badge(Loc.T("ui.yes"), "#16A34A"), row, 3);
             else
                 Set(grid, UiKit.Badge(Loc.T("subs.unsupported"), "#DC2626"), row, 3);
-            var copy = UiKit.Button("ui.copyUri", () => Copy(node.Uri), "link");
-            copy.IsEnabled = node.Uri.Length > 0 && node.Supported;
-            Set(grid, copy, row, 4);
 
             if (!node.Supported && node.Note.Length > 0)
             {
                 grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
                 var note = UiKit.Text(node.Note, "caption", wrap: true);
                 Set(grid, note, row + 1, 0);
-                Grid.SetColumnSpan(note, 5);
+                Grid.SetColumnSpan(note, 4);
                 row++;
             }
             row++;
@@ -248,15 +244,6 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         Grid.SetColumn(control, column);
         control.Margin = new Thickness(0, 3, 8, 3);
         grid.Children.Add(control);
-    }
-
-    private void Copy(string text)
-    {
-        if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-        {
-            _ = clipboard.SetTextAsync(text);
-            _status.Text = Loc.T("ui.copiedToClipboard");
-        }
     }
 
     // -----------------------------------------------------------------------

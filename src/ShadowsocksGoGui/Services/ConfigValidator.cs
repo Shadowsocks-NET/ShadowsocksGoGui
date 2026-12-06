@@ -263,9 +263,9 @@ public static class ConfigValidator
                 continue;
             }
             if (!domainSetNames.Add(ds.Name))
-                Err("v.routeMissingDomainSet", "router.domainSets", ds.Name);
+                Err("v.dupDomainSet", "router.domainSets", ds.Name);
             if (ds.Type is not ("" or "text" or "gob"))
-                Err("v.badPaddingPolicy", "router.domainSets", ds.Type);
+                Err("v.badSetType", "router.domainSets", ds.Name, ds.Type);
             WarnIfFileMissing(ds.Path, "router.domainSets", ds.Name, Warn, pathBase);
         }
         foreach (var ps in cfg.Router.PrefixSets)
@@ -276,13 +276,13 @@ public static class ConfigValidator
                 continue;
             }
             if (!prefixSetNames.Add(ps.Name))
-                Err("v.routeMissingPrefixSet", "router.prefixSets", ps.Name);
+                Err("v.dupPrefixSet", "router.prefixSets", ps.Name);
             WarnIfFileMissing(ps.Path, "router.prefixSets", ps.Name, Warn, pathBase);
         }
 
         var allClients = clientNames.Concat(groupNames).ToHashSet(StringComparer.Ordinal);
-        CheckDefaultClient(cfg.Router.DefaultTcpClientName, "router.defaultTcpClientName", "TCP", allClients, Err, Warn);
-        CheckDefaultClient(cfg.Router.DefaultUdpClientName, "router.defaultUdpClientName", "UDP", allClients, Err, Warn);
+        CheckDefaultClient(cfg.Router.DefaultTcpClientName, "router.defaultTcpClientName", "TCP", allClients, Err);
+        CheckDefaultClient(cfg.Router.DefaultUdpClientName, "router.defaultUdpClientName", "UDP", allClients, Err);
 
         var geoNeeded = false;
         var hasResolver = cfg.Dns.Count > 0;
@@ -430,14 +430,14 @@ public static class ConfigValidator
     }
 
     private static void CheckDefaultClient(string value, string path, string network, HashSet<string> clients,
-        Action<string, string, object?[]> err, Action<string, string, object?[]> warn)
+        Action<string, string, object?[]> err)
     {
         if (value.Length == 0)
             return;
         if (value == "reject")
             return;
         if (!clients.Contains(value))
-            err("v.routeUnknownClient", path, new object?[] { path, value });
+            err("v.defaultClientUnknown", path, new object?[] { network, value });
     }
 
     private static bool LooksLikeHostPort(string value)

@@ -468,10 +468,6 @@ public sealed class HomePage : UserControl, IDisposable
         var cfg = AppHost.CurrentConfig;
         if (cfg is null || StatsApiClient.GetBaseUrl(cfg.Api) is null || _statsBusy)
             return;
-        if (!clear && !AppHost.Core.IsRunning && AppHost.Core.ProcessId is null)
-        {
-            // A core started outside the GUI still exposes the API; try once anyway on manual refresh.
-        }
 
         var server = _serverCombo.SelectedItem as string;
         if (string.IsNullOrEmpty(server))

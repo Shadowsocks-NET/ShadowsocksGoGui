@@ -102,15 +102,18 @@ public static class AppHost
 
     public static IReadOnlyList<ProfileSummary> Profiles() => ProfileStore.List();
 
-    public static void SelectProfile(string? name, bool force = false)
+    public static void SelectProfile(string? name, bool force = false, bool saveCurrent = true)
     {
         if (!force && name == CurrentProfileName && CurrentConfig is not null)
             return;
 
-        if (CurrentConfig is not null && !string.IsNullOrEmpty(CurrentProfileName) && name != CurrentProfileName)
+        // Callers that are deleting or renaming the current profile must pass saveCurrent: false,
+        // otherwise this write recreates the file that was just removed.
+        if (saveCurrent && CurrentConfig is not null && !string.IsNullOrEmpty(CurrentProfileName)
+            && name != CurrentProfileName)
         {
             try { ProfileStore.Save(CurrentProfileName, CurrentConfig); }
-            catch { }
+            catch (Exception ex) { Diag.Exception("AppHost.SelectProfile.Save", ex); }
         }
 
         CurrentProfileName = name;
@@ -177,22 +180,35 @@ public static class AppHost
         SelectProfile(created, force: true);
     }
 
-    public static void DeleteProfile(string name)
+    public static bool DeleteProfile(string name)
     {
-        ProfileStore.Delete(name);
-        if (name == CurrentProfileName)
+        var wasCurrent = name == CurrentProfileName;
+        if (!ProfileStore.Delete(name))
+            return false;
+
+        if (wasCurrent)
         {
             var remaining = ProfileStore.List().Where(p => !p.IsBroken).Select(p => p.Name).ToList();
-            SelectProfile(remaining.FirstOrDefault(), force: true);
+            // No "save before switching" here: the file no longer exists and saving would bring it back.
+            SelectProfile(remaining.FirstOrDefault(), force: true, saveCurrent: false);
         }
         NotifyProfilesChanged();
+        return true;
     }
 
     public static void RenameProfile(string oldName, string newName)
     {
+        // Flush unsaved edits into the old file first, then move it. Selecting the renamed
+        // profile afterwards must not save under the old name, or a duplicate reappears.
+        if (CurrentProfileName == oldName)
+        {
+            try { SaveCurrent(); }
+            catch (Exception ex) { Diag.Exception("AppHost.RenameProfile.Save", ex); }
+        }
+
         var renamed = ProfileStore.Rename(oldName, newName);
         if (CurrentProfileName == oldName)
-            SelectProfile(renamed, force: true);
+            SelectProfile(renamed, force: true, saveCurrent: false);
         NotifyProfilesChanged();
     }
 

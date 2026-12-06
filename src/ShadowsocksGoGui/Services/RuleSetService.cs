@@ -48,6 +48,9 @@ public sealed class RulePreset
 /// <summary>Global library of domain sets and prefix sets, shared by every profile.</summary>
 public static class RuleSetService
 {
+    /// <summary>Upper bound for a downloaded rule set.</summary>
+    private const long MaxRuleSetBytes = 64L * 1024 * 1024;
+
     private static List<RuleSetInfo> _sets = new();
     private static bool _loaded;
     public static event EventHandler? Changed;
@@ -163,7 +166,7 @@ public static class RuleSetService
         AppPaths.EnsureCreated();
         var json = JsonSerializer.Serialize(new LibraryFile { Sets = _sets },
             new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(AppPaths.RuleLibraryFile, json);
+        AtomicFile.WriteAllText(AppPaths.RuleLibraryFile, json);
         Changed?.Invoke(null, EventArgs.Empty);
     }
 
@@ -179,7 +182,7 @@ public static class RuleSetService
             Count = 0,
         };
         Directory.CreateDirectory(kind == "domain" ? AppPaths.DomainRulesDir : AppPaths.PrefixRulesDir);
-        File.WriteAllText(info.Path, $"# {unique}\n# empty rule set\n", new UTF8Encoding(false));
+        AtomicFile.WriteAllText(info.Path, $"# {unique}\n# empty rule set\n");
         _sets.Add(info);
         Save();
         return info;
@@ -211,9 +214,21 @@ public static class RuleSetService
             progress?.Report("Downloading " + info.SourceUrl);
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
             http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/1.0");
-            var text = await http.GetStringAsync(info.SourceUrl, ct);
-            if (text.Length > 64 * 1024 * 1024)
+
+            // Stream with a hard limit. GetStringAsync buffered the whole body first, so checking
+            // the length afterwards protected nothing.
+            using var response = await http.GetAsync(info.SourceUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentLength is > MaxRuleSetBytes)
                 return (false, "Rule set is larger than 64 MB.");
+
+            string text;
+            await using (var source = await response.Content.ReadAsStreamAsync(ct))
+            await using (var buffer = new MemoryStream())
+            {
+                await AtomicFile.CopyAsync(source, buffer, MaxRuleSetBytes, ct);
+                text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+            }
 
             var firstLine = text.Length > 200 ? text[..200].TrimStart() : text.TrimStart();
             if (firstLine.StartsWith("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) ||
@@ -226,7 +241,7 @@ public static class RuleSetService
                 : NormalizePrefix(text, info.Name, info.SourceUrl);
 
             Directory.CreateDirectory(info.Kind == "domain" ? AppPaths.DomainRulesDir : AppPaths.PrefixRulesDir);
-            File.WriteAllText(info.Path, normalized.Text, new UTF8Encoding(false));
+            AtomicFile.WriteAllText(info.Path, normalized.Text);
 
             info.Count = normalized.Count;
             info.LastUpdated = DateTime.Now;
@@ -261,7 +276,7 @@ public static class RuleSetService
             var normalized = kind == "domain"
                 ? NormalizeDomain(text, format, unique, sourceFile)
                 : NormalizePrefix(text, unique, sourceFile);
-            File.WriteAllText(info.Path, normalized.Text, new UTF8Encoding(false));
+            AtomicFile.WriteAllText(info.Path, normalized.Text);
             info.Count = normalized.Count;
             info.LastUpdated = DateTime.Now;
             _sets.RemoveAll(s => s.Kind == kind && s.Name == unique);
@@ -278,8 +293,10 @@ public static class RuleSetService
     public static bool Delete(RuleSetInfo info)
     {
         _sets.RemoveAll(s => s.Kind == info.Kind && s.Name == info.Name);
-        try { if (File.Exists(info.Path)) File.Delete(info.Path); } catch { }
+        if (!string.IsNullOrWhiteSpace(info.Path))
+            AtomicFile.Delete(info.Path);
         Save();
+        AtomicFile.DeleteBackup(AppPaths.RuleLibraryFile);
         return true;
     }
 

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -20,7 +19,14 @@ public sealed class SubscriptionNode
     public string Server { get; set; } = "";
     public int Port { get; set; }
     public string Password { get; set; } = "";
-    public string Uri { get; set; } = "";
+    public List<string> IdentityPsks { get; set; } = new();
+    public string PaddingPolicy { get; set; } = "";
+    public int DialerFwmark { get; set; }
+    public int DialerTrafficClass { get; set; }
+    public bool EnableTcp { get; set; } = true;
+    public bool DialerTfo { get; set; } = true;
+    public bool EnableUdp { get; set; } = true;
+    public int Mtu { get; set; } = 1500;
     public bool Supported { get; set; }
     public string Note { get; set; } = "";
 
@@ -95,7 +101,9 @@ public static class SubscriptionService
         AppPaths.EnsureCreated();
         var json = JsonSerializer.Serialize(new Wrapper { Subscriptions = _subs },
             new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(AppPaths.SubscriptionsFile, json);
+        // Node passwords are stored as-is, so keep the file private on Unix.
+        AtomicFile.WriteAllText(AppPaths.SubscriptionsFile, json);
+        AppPaths.RestrictFile(AppPaths.SubscriptionsFile);
         Changed?.Invoke(null, EventArgs.Empty);
     }
 
@@ -111,6 +119,9 @@ public static class SubscriptionService
     {
         _subs.RemoveAll(s => s.Id == info.Id);
         Save();
+        // Do not leave the removed subscription, including its node passwords, in the
+        // previous-version backup.
+        AtomicFile.DeleteBackup(AppPaths.SubscriptionsFile);
     }
 
     public static async Task<(bool Ok, string Message)> UpdateAsync(
@@ -158,86 +169,182 @@ public static class SubscriptionService
         if (trimmed.Length == 0)
             return (nodes, skipped, "Empty response.");
 
-        // SIP008 JSON
-        if (trimmed.StartsWith('{') || trimmed.StartsWith('['))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(trimmed);
-                var root = doc.RootElement;
-                JsonElement servers;
-                if (root.ValueKind == JsonValueKind.Array)
-                    servers = root;
-                else if (root.TryGetProperty("servers", out var s))
-                    servers = s;
-                else
-                    return (nodes, skipped, "Unrecognized JSON subscription.");
+        // SIP008 JSON and Shadowsocks Go client configs are supported. Link lists and
+        // base64-encoded node lists are intentionally not imported.
+        if (!trimmed.StartsWith('{') && !trimmed.StartsWith('['))
+            return (nodes, skipped, Loc.T("subs.unsupportedFormat"));
 
-                foreach (var e in servers.EnumerateArray())
-                {
-                    var method = GetString(e, "method");
-                    var server = GetString(e, "server");
-                    var port = GetInt(e, "server_port");
-                    var password = GetString(e, "password");
-                    var remarks = GetString(e, "remarks");
-                    if (remarks.Length == 0) remarks = GetString(e, "name");
-                    var plugin = GetString(e, "plugin");
-                    var node = BuildNode(remarks, method, server, port, password);
-                    if (node is null) continue;
-                    if (plugin.Length > 0)
-                    {
-                        node.Supported = false;
-                        node.Note = "Plugin " + plugin + " is not supported by shadowsocks-go.";
-                    }
-                    nodes.Add(node);
-                }
-                return (nodes, skipped, null);
-            }
-            catch (Exception ex)
+        try
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Array)
+                return ParseSip008(root);
+
+            if (root.ValueKind == JsonValueKind.Object)
             {
-                return (nodes, skipped, "Invalid JSON: " + ex.Message);
+                if (root.TryGetProperty("servers", out var servers))
+                    return ParseSip008(servers);
+                if (root.TryGetProperty("clients", out var clients))
+                    return ParseShadowsocksGoClients(clients);
             }
+
+            return (nodes, skipped, "Unrecognized JSON subscription.");
         }
-
-        var payload = trimmed;
-        if (!payload.Contains("ss://", StringComparison.OrdinalIgnoreCase))
+        catch (Exception ex)
         {
-            var decoded = TryBase64Text(payload);
-            if (decoded is not null)
-                payload = decoded;
+            return (nodes, skipped, "Invalid JSON: " + ex.Message);
         }
+    }
 
-        foreach (var rawLine in payload.Split('\n'))
+    private static (List<SubscriptionNode> Nodes, int Skipped, string? Error) ParseSip008(JsonElement servers)
+    {
+        var nodes = new List<SubscriptionNode>();
+        var skipped = 0;
+        foreach (var e in servers.EnumerateArray())
         {
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#')) continue;
-            if (line.StartsWith("ss://", StringComparison.OrdinalIgnoreCase))
-            {
-                var node = ParseSsUri(line);
-                if (node is not null) nodes.Add(node);
-                else skipped++;
-            }
-            else if (line.Contains("://", StringComparison.Ordinal))
+            var method = GetString(e, "method");
+            var server = GetString(e, "server");
+            var port = GetInt(e, "server_port");
+            var password = GetString(e, "password");
+            var remarks = GetString(e, "remarks");
+            if (remarks.Length == 0) remarks = GetString(e, "name");
+            var plugin = GetString(e, "plugin");
+            var node = BuildNode(remarks, method, server, port, password);
+            if (node is null)
             {
                 skipped++;
+                continue;
             }
+            if (plugin.Length > 0)
+            {
+                node.Supported = false;
+                node.Note = "Plugin " + plugin + " is not supported by shadowsocks-go.";
+            }
+            nodes.Add(node);
         }
+        return (nodes, skipped, null);
+    }
 
+    /// <summary>Parses the client list emitted by shadowsocks-uri-generator's ss-go endpoint.</summary>
+    private static (List<SubscriptionNode> Nodes, int Skipped, string? Error) ParseShadowsocksGoClients(
+        JsonElement clients)
+    {
+        var nodes = new List<SubscriptionNode>();
+        var skipped = 0;
+        foreach (var e in clients.EnumerateArray())
+        {
+            var protocol = GetString(e, "protocol");
+            if (protocol.Equals("direct", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!TryParseEndpoint(GetString(e, "endpoint"), out var host, out var port))
+            {
+                skipped++;
+                continue;
+            }
+
+            var node = BuildNode(GetString(e, "name"), protocol, host, port, GetString(e, "psk"));
+            if (node is null)
+            {
+                skipped++;
+                continue;
+            }
+
+            node.EnableTcp = GetBool(e, "enableTCP", true);
+            node.DialerTfo = GetBool(e, "dialerTFO", true);
+            node.EnableUdp = GetBool(e, "enableUDP", true);
+            node.Mtu = GetInt(e, "mtu", 1500);
+            node.DialerFwmark = GetInt(e, "dialerFwmark");
+            node.DialerTrafficClass = GetInt(e, "dialerTrafficClass");
+            node.PaddingPolicy = GetString(e, "paddingPolicy");
+            node.IdentityPsks = GetStringArray(e, "iPSKs");
+
+            if (node.IdentityPsks.Count > 0 &&
+                (node.Method == PskUtil.Aes128 || node.Method == PskUtil.Aes256))
+            {
+                var expected = PskUtil.ExpectedKeyLength(node.Method);
+                if (node.IdentityPsks.Any(ipsk => PskUtil.DecodedLength(ipsk) != expected))
+                {
+                    node.Supported = false;
+                    node.Note = $"Every identity PSK must be base64 of {expected} bytes.";
+                }
+            }
+
+            nodes.Add(node);
+        }
         return (nodes, skipped, null);
     }
 
     private static string GetString(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
-    private static int GetInt(JsonElement e, string name)
+    private static int GetInt(JsonElement e, string name, int fallback = 0)
     {
-        if (!e.TryGetProperty(name, out var v)) return 0;
+        if (!e.TryGetProperty(name, out var v)) return fallback;
         return v.ValueKind switch
         {
             JsonValueKind.Number => v.GetInt32(),
-            JsonValueKind.String => int.TryParse(v.GetString(), out var i) ? i : 0,
-            _ => 0,
+            JsonValueKind.String => int.TryParse(v.GetString(), out var i) ? i : fallback,
+            _ => fallback,
         };
+    }
+
+    private static bool GetBool(JsonElement e, string name, bool fallback)
+    {
+        if (!e.TryGetProperty(name, out var v)) return fallback;
+        if (v.ValueKind == JsonValueKind.True) return true;
+        if (v.ValueKind == JsonValueKind.False) return false;
+        if (v.ValueKind == JsonValueKind.String && bool.TryParse(v.GetString(), out var b)) return b;
+        return fallback;
+    }
+
+    private static List<string> GetStringArray(JsonElement e, string name)
+    {
+        var values = new List<string>();
+        if (!e.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Array)
+            return values;
+        foreach (var item in v.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+                continue;
+            var value = item.GetString();
+            if (!string.IsNullOrEmpty(value))
+                values.Add(value);
+        }
+        return values;
+    }
+
+    private static bool TryParseEndpoint(string endpoint, out string host, out int port)
+    {
+        host = "";
+        port = 0;
+        endpoint = endpoint.Trim();
+        if (endpoint.Length == 0)
+            return false;
+
+        string hostPort;
+        if (endpoint.StartsWith('['))
+        {
+            var end = endpoint.IndexOf(']');
+            if (end <= 1)
+                return false;
+            host = endpoint[1..end];
+            var rest = endpoint[(end + 1)..];
+            if (!rest.StartsWith(':'))
+                return false;
+            hostPort = rest[1..];
+        }
+        else
+        {
+            var colon = endpoint.LastIndexOf(':');
+            if (colon <= 0)
+                return false;
+            host = endpoint[..colon];
+            hostPort = endpoint[(colon + 1)..];
+        }
+
+        return int.TryParse(hostPort, out port) && port is > 0 and <= 65535;
     }
 
     private static SubscriptionNode? BuildNode(string name, string method, string server, int port, string password)
@@ -273,121 +380,7 @@ public static class SubscriptionService
             node.Note = $"shadowsocks-go implements Shadowsocks 2022 only; '{method}' is a legacy method.";
         }
 
-        node.Uri = BuildSsUri(node);
         return node;
-    }
-
-    public static SubscriptionNode? ParseSsUri(string uri)
-    {
-        try
-        {
-            var body = uri[5..];
-            var fragment = "";
-            var hash = body.IndexOf('#');
-            if (hash >= 0)
-            {
-                fragment = Uri.UnescapeDataString(body[(hash + 1)..]);
-                body = body[..hash];
-            }
-            var query = body.IndexOf('?');
-            if (query >= 0)
-                body = body[..query];
-
-            string method;
-            string password;
-            string hostPort;
-
-            var at = body.LastIndexOf('@');
-            if (at >= 0)
-            {
-                var userInfo = Uri.UnescapeDataString(body[..at]);
-                if (!userInfo.Contains(':'))
-                    userInfo = TryBase64Text(userInfo) ?? userInfo;
-                var colon = userInfo.IndexOf(':');
-                if (colon < 0) return null;
-                method = userInfo[..colon];
-                password = userInfo[(colon + 1)..];
-                hostPort = body[(at + 1)..];
-            }
-            else
-            {
-                var decoded = TryBase64Text(body);
-                if (decoded is null) return null;
-                var at2 = decoded.LastIndexOf('@');
-                if (at2 < 0) return null;
-                var userInfo = decoded[..at2];
-                var colon = userInfo.IndexOf(':');
-                if (colon < 0) return null;
-                method = userInfo[..colon];
-                password = userInfo[(colon + 1)..];
-                hostPort = decoded[(at2 + 1)..];
-            }
-
-            string host;
-            int port;
-            if (hostPort.StartsWith('['))
-            {
-                var end = hostPort.IndexOf(']');
-                if (end < 0) return null;
-                host = hostPort[1..end];
-                var rest = hostPort[(end + 1)..];
-                if (!rest.StartsWith(':')) return null;
-                port = int.Parse(rest[1..]);
-            }
-            else
-            {
-                var colon = hostPort.LastIndexOf(':');
-                if (colon <= 0) return null;
-                host = hostPort[..colon];
-                port = int.Parse(hostPort[(colon + 1)..]);
-            }
-
-            var node = BuildNode(fragment, method, host, port, password);
-            if (node is not null) node.Uri = uri;
-            return node;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    public static string BuildSsUri(SubscriptionNode node)
-    {
-        var userInfo = $"{node.Method}:{node.Password}";
-        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(userInfo))
-            .TrimEnd('=')
-            .Replace('+', '-')
-            .Replace('/', '_');
-        var host = node.Server.Contains(':') ? $"[{node.Server}]" : node.Server;
-        var name = string.IsNullOrWhiteSpace(node.Name) ? "" : "#" + Uri.EscapeDataString(node.Name);
-        return $"ss://{b64}@{host}:{node.Port}{name}";
-    }
-
-    private static string? TryBase64Text(string s)
-    {
-        var clean = s.Trim();
-        if (clean.Length < 8) return null;
-        if (!Regex.IsMatch(clean, @"^[A-Za-z0-9+/\r\n=_\-]+$")) return null;
-        clean = clean.Replace("\r", "").Replace("\n", "").Replace('-', '+').Replace('_', '/');
-        switch (clean.Length % 4)
-        {
-            case 2: clean += "=="; break;
-            case 3: clean += "="; break;
-            case 1: return null;
-        }
-        try
-        {
-            var bytes = Convert.FromBase64String(clean);
-            var text = Encoding.UTF8.GetString(bytes);
-            return text.Contains("ss://", StringComparison.OrdinalIgnoreCase) || text.Contains("://", StringComparison.Ordinal)
-                ? text
-                : null;
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     // -----------------------------------------------------------------------
@@ -401,19 +394,7 @@ public static class SubscriptionService
         foreach (var node in nodes.Where(n => n.Supported))
         {
             var unique = UniqueClientName(cfg, node.Name.Length > 0 ? node.Name : node.Server);
-            var client = new ClientConfig
-            {
-                Name = unique,
-                Protocol = node.Method,
-                Endpoint = node.Endpoint,
-                EnableTcp = true,
-                DialerTfo = true,
-                EnableUdp = true,
-                Mtu = 1500,
-            };
-            if (node.Method is PskUtil.Aes128 or PskUtil.Aes256)
-                client.Psk = node.Password;
-            cfg.Clients.Add(client);
+            cfg.Clients.Add(CreateClientFromNode(node, unique));
             added.Add(unique);
         }
 
@@ -442,6 +423,28 @@ public static class SubscriptionService
         return added;
     }
 
+    private static ClientConfig CreateClientFromNode(SubscriptionNode node, string name)
+    {
+        var client = new ClientConfig
+        {
+            Name = name,
+            Protocol = node.Method,
+            Endpoint = node.Endpoint,
+            EnableTcp = node.EnableTcp,
+            DialerTfo = node.DialerTfo,
+            EnableUdp = node.EnableUdp,
+            Mtu = node.Mtu > 0 ? node.Mtu : 1500,
+            DialerFwmark = node.DialerFwmark,
+            DialerTrafficClass = node.DialerTrafficClass,
+            PaddingPolicy = node.PaddingPolicy,
+        };
+        if (node.Method is PskUtil.Aes128 or PskUtil.Aes256)
+            client.Psk = node.Password;
+        foreach (var ipsk in node.IdentityPsks)
+            client.IPsks.Add(ipsk);
+        return client;
+    }
+
     public static string CreateProfileFromSubscription(SubscriptionInfo sub, string profileName)
     {
         var cfg = new ConfigFile();
@@ -457,19 +460,7 @@ public static class SubscriptionService
         foreach (var node in usable)
         {
             var unique = UniqueClientName(cfg, node.Name.Length > 0 ? node.Name : node.Server);
-            var client = new ClientConfig
-            {
-                Name = unique,
-                Protocol = node.Method,
-                Endpoint = node.Endpoint,
-                EnableTcp = true,
-                DialerTfo = true,
-                EnableUdp = true,
-                Mtu = 1500,
-            };
-            if (node.Method is PskUtil.Aes128 or PskUtil.Aes256)
-                client.Psk = node.Password;
-            cfg.Clients.Add(client);
+            cfg.Clients.Add(CreateClientFromNode(node, unique));
         }
 
         if (cfg.Clients.Count == 0)

@@ -36,8 +36,9 @@ macOS assets are unsigned and not notarized; on first launch you may need to rig
 
 - **Home**: select, start, and stop the current profile; see an overview of servers, clients, routes, and API listeners. When the REST API is enabled, the GUI periodically requests `/api/ssm/v1/servers` and each server's `stats` endpoint to show up/down traffic, packets, TCP/UDP sessions, and per-user statistics. It can clear counters and copy or clear the core log.
 - **Profiles**: create, delete, edit, copy, rename, import, and export any number of profiles; edit every section of the ss-go configuration (`servers`, `clients`, `clientGroups`, `dns`, `router`, `api`, `certs`, and more). Server, client, and rule entries are collapsed by default and built on demand when expanded. Route-rule clients are selected from the clients and client groups already defined in the profile.
+- **Reliability**: profile, rule-set, settings, and subscription writes use an atomic replace with a `.bak` copy for recovery; deleting or renaming a profile also removes its backup. GUI self-updates refuse to install when neither a per-asset digest nor a checksum is available.
 - **Domain & Prefix Sets**: maintain global domain sets and IP prefix sets; download common rule sources online, import local files, create empty sets, edit sources, and preview rules. On download, v2ray `domain:` / `full:` / `regex:` entries are normalized to ss-go `suffix:` / `domain:` / `regexp:`.
-- **Subscriptions**: supports SIP008 JSON, Base64 node lists, and `ss://` links; update one or all subscriptions online, mark node availability, and add nodes as clients, merge them into a client group, or create a new profile directly. ss-go v1.15 only implements Shadowsocks 2022; classic AEAD nodes are marked unavailable.
+- **Subscriptions**: supports SIP008 JSON subscriptions and Shadowsocks Go client configs (including the `clients` format produced by `shadowsocks-uri-generator`); update one or all subscriptions online, mark node availability, and add nodes as clients, merge them into a client group, or create a new profile directly. ss-go v1.15 only implements Shadowsocks 2022; classic AEAD nodes are marked unavailable.
 - **Settings**: core path (when left blank, the GUI searches the data-directory `core/`, the application directory, and `PATH`), version detection, GitHub Releases update checks and automatic downloads, GUI self-update (download `.tar.zst`, verify SHA-256, replace the current exe, and restart), UI language (Simplified Chinese / English), theme, log level, traffic refresh interval, delete confirmation, subscription update checks on startup, and more.
 - **Tray & startup**: optional tray icon with background operation after the window is closed; automatic startup after Windows login (current-user `Run` registry entry, portable exe only); start minimized to tray; use a fixed profile or the last-used profile at startup; auto-connect after startup; optional Windows system proxy sync (uses the active profile's HTTP listener first, then SOCKS5; restores the previous proxy when the core stops or the app exits; profile switches keep it enabled); switch profiles directly from the tray menu. If the core is running, it is stopped and restarted with the new profile. A second launch wakes the existing window instead of starting another core. After a successful update and normal start, the previous version backup `ShadowsocksGoGui.exe.old` is removed automatically.
 
@@ -49,6 +50,12 @@ Requires the **.NET 11 SDK** (the runtime alone is not sufficient).
 dotnet restore
 dotnet build src/ShadowsocksGoGui/ShadowsocksGoGui.csproj
 dotnet run --project src/ShadowsocksGoGui/ShadowsocksGoGui.csproj
+```
+
+Unit tests (configuration I/O and atomic replacement, subscription parsing, rule mapping, and version comparison):
+
+```powershell
+dotnet test tests/ShadowsocksGoGui.Tests/ShadowsocksGoGui.Tests.csproj
 ```
 
 Publish as framework-dependent (Windows x64 example):
@@ -96,7 +103,7 @@ rules/prefixes/           # IP prefix rule sets
 rules/library.json        # rule-set metadata
 subscriptions/            # subscriptions and parsed nodes
 core/                     # downloaded ss-go executable
-gui.log                   # GUI log
+logs/gui.log              # GUI log
 settings.json             # GUI settings (never written into ss-go configs)
 ```
 

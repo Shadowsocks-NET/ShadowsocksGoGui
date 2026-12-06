@@ -49,6 +49,12 @@ public sealed class CoreService
     private readonly List<string> _log = new();
     private const int MaxLogLines = 2000;
 
+    /// <summary>Upper bound for a downloaded core archive; the real one is ~10 MB.</summary>
+    private const long MaxArchiveBytes = 512L * 1024 * 1024;
+
+    /// <summary>Upper bound for the extracted executable; the real one is ~30 MB.</summary>
+    private const long MaxCoreBytes = 256L * 1024 * 1024;
+
     public event EventHandler<string>? LogLine;
     public event EventHandler? StateChanged;
 
@@ -320,6 +326,30 @@ public sealed class CoreService
         }
     }
 
+    /// <summary>
+    /// Synchronous last-resort kill used from the process-exit handler, where awaiting a task
+    /// would block the thread that the continuation needs.
+    /// </summary>
+    public void KillIfRunning()
+    {
+        Process? p;
+        lock (_gate) p = _process;
+        if (p is null)
+            return;
+
+        try
+        {
+            if (p.HasExited)
+                return;
+            p.Kill(true);
+            AppendLog("[gui] core killed during shutdown");
+        }
+        catch
+        {
+            // The process may have exited between the check and the kill.
+        }
+    }
+
     public async Task StopAsync(bool keepSystemProxy = false)
     {
         _keepSystemProxyOnExit = keepSystemProxy;
@@ -446,19 +476,23 @@ public sealed class CoreService
             }
 
             var suffix = PlatformAssetSuffix();
-            var match = release.Assets
-                .Where(a => a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(a => a.Name)
-                .FirstOrDefault();
+            var match = release.Assets.FirstOrDefault(a =>
+                a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+
             if (match is not null)
             {
                 release.AssetName = match.Name;
                 release.AssetUrl = match.Url;
                 release.AssetSize = match.Size;
             }
+            else
+            {
+                Diag.Log($"CoreService: no asset ends with '{suffix}' ({release.Assets.Count} assets)");
+            }
 
-            release.HasUpdate = !string.IsNullOrEmpty(release.TagName) &&
-                !currentVersion.Contains(release.TagName.TrimStart('v'), StringComparison.OrdinalIgnoreCase);
+            // String containment is not a version comparison: "1.1.10" contains "1.1.1",
+            // which used to hide every update after the first one.
+            release.HasUpdate = AppUpdateService.IsNewer(release.TagName, currentVersion);
             return release;
         }
         catch
@@ -506,7 +540,8 @@ public sealed class CoreService
             await using (var decompressor = new DecompressionStream(compressed))
             await using (var tarStream = File.Create(tarPath))
             {
-                await decompressor.CopyToAsync(tarStream, ct);
+                // Guards against a decompression bomb: a few KB of zstd can expand to gigabytes.
+                await AtomicFile.CopyAsync(decompressor, tarStream, MaxArchiveBytes, ct);
             }
 
             string? coreEntry = null;
@@ -526,31 +561,40 @@ public sealed class CoreService
                     coreEntry = Path.Combine(tempDir, fileName);
                     await using var output = File.Create(coreEntry);
                     if (entry.DataStream is not null)
-                        await entry.DataStream.CopyToAsync(output, ct);
+                        await AtomicFile.CopyAsync(entry.DataStream, output, MaxCoreBytes, ct);
                     break;
                 }
             }
 
-            if (coreEntry is null)
-                return (false, "The archive did not contain a shadowsocks-go executable.");
+            if (coreEntry is null || new FileInfo(coreEntry).Length == 0)
+                return (false, "The archive did not contain a usable shadowsocks-go executable.");
 
             Directory.CreateDirectory(AppPaths.CoreDir);
             var destination = Path.Combine(AppPaths.CoreDir, Path.GetFileName(coreEntry));
-            if (File.Exists(destination))
-                File.Delete(destination);
-            File.Move(coreEntry, destination);
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(destination, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
 
-            if (OperatingSystem.IsWindows() && !File.Exists(AppPaths.BundledCorePath))
+            // Stage next to the old binary, prove that the new binary can report its version,
+            // and only then swap it in. A malformed or truncated archive must leave the
+            // working core untouched.
+            var staged = OperatingSystem.IsWindows() ? destination + ".new.exe" : destination + ".new";
+            try
             {
-                // Keep the canonical name available even when the archive used a different suffix.
-                File.Copy(destination, AppPaths.BundledCorePath, true);
-            }
+                File.Copy(coreEntry, staged, overwrite: true);
+                if (!OperatingSystem.IsWindows())
+                    SetExecutable(staged);
 
-            var version = await GetVersionAsync(destination, ct);
-            return (true, string.IsNullOrEmpty(version) ? $"Installed to {destination}" : version);
+                var version = await GetVersionAsync(staged, ct);
+                if (string.IsNullOrEmpty(version))
+                    return (false, "The downloaded core failed its version check; the existing core was kept.");
+
+                AtomicFile.Replace(staged, destination);
+                if (!OperatingSystem.IsWindows())
+                    SetExecutable(destination);
+                return (true, version);
+            }
+            finally
+            {
+                try { if (File.Exists(staged)) File.Delete(staged); } catch { }
+            }
         }
         catch (Exception ex)
         {
@@ -560,5 +604,13 @@ public sealed class CoreService
         {
             try { Directory.Delete(tempDir, true); } catch { }
         }
+    }
+
+    private static void SetExecutable(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
     }
 }

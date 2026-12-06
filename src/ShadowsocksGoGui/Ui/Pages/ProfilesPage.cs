@@ -33,7 +33,6 @@ public sealed class ProfilesPage : UserControl, IDisposable
     private bool _loading;
     private bool _dirty;
     private bool _switching;
-    private DateTime _loadedAt = DateTime.MinValue;
 
     public ProfilesPage()
     {
@@ -209,15 +208,12 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
         BuildEditor(_loadedProfile, _config);
         _loading = false;
-        _loadedAt = DateTime.UtcNow;
         RefreshValidation();
     }
 
     private void OnConfigChanged(object? sender, EventArgs e)
     {
         if (_loading || _config is null || sender is not object changed || !_config.Contains(changed))
-            return;
-        if ((DateTime.UtcNow - _loadedAt).TotalMilliseconds < 1500)
             return;
         _dirty = true;
         _saveStatus.Text = Loc.T("ui.unsaved");
@@ -465,7 +461,11 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 return;
         }
         _dirty = false;
-        AppHost.DeleteProfile(_loadedProfile);
+        if (!AppHost.DeleteProfile(_loadedProfile))
+        {
+            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), Loc.F("profiles.deleteFailed", _loadedProfile));
+            return;
+        }
         BuildProfileList();
     }
 
