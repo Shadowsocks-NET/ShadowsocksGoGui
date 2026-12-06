@@ -9,6 +9,13 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.4.2 更新
+
+- 配置文件、设置、规则集和订阅改为原子写入，并保留 `.bak` 恢复备份；删除或重命名 profile 时会清理备份，删除失败会明确提示，不再静默保留文件。
+- 核心更新先暂存并用 `-version` 验证，通过后才替换正式核心；GUI 自更新在拿不到 SHA-256 摘要或校验文件时拒绝安装。
+- 订阅支持 SIP008 JSON 和 Shadowsocks Go 客户端配置 URL，保留 `iPSKs`、Padding、TCP/UDP、MTU 与拨号参数；不再导入 SIP002 `ss://` 链接和 Base64 节点列表。
+- 修正配置校验错误 key，以及 profile 相对路径使用的核心目录基准。
+
 ## v1.4.1 更新
 
 - 新增可选的 Windows 系统代理同步：核心启动后，把当前用户的系统代理指向当前配置的 HTTP 监听端口（没有 HTTP 时使用 SOCKS5）；停止核心或退出程序时恢复原代理，切换配置时保持开启。
@@ -25,10 +32,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.4.1-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.4.2-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.4.1 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.4.2 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`
