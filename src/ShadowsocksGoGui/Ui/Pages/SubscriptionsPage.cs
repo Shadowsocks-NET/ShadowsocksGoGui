@@ -119,6 +119,15 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     private void Rebuild()
     {
         var subs = SubscriptionService.All();
+        if (SubscriptionService.LoadError.Length > 0)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            _status.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+        }
+        else
+        {
+            _status.ClearValue(TextBlock.ForegroundProperty);
+        }
         if (_selectedId is null || subs.All(s => s.Id != _selectedId))
             _selectedId = subs.FirstOrDefault()?.Id;
 
@@ -278,6 +287,11 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (Window is null)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         var result = await Dialogs.SubscriptionAsync(Window, "dialog.addSubscription");
         if (result is null)
             return;
@@ -287,6 +301,12 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             return;
         }
         var info = SubscriptionService.Add(result.Value.Name, result.Value.Url);
+        if (info is null)
+        {
+            _status.Text = SubscriptionService.SaveError;
+            Rebuild();
+            return;
+        }
         _selectedId = info.Id;
         _status.Text = Loc.T("ui.loading");
         var (ok, message) = await SubscriptionService.UpdateAsync(info);
@@ -298,6 +318,11 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (_busy)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         _busy = true;
         _status.Text = Loc.F("subs.updating", info.Name);
         try
@@ -317,6 +342,11 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (_busy)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         _busy = true;
         var okCount = 0;
         var failCount = 0;
@@ -335,6 +365,11 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (Window is null)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         var result = await Dialogs.SubscriptionAsync(Window, "dialog.editSubscription", info.Name, info.Url);
         if (result is null)
             return;
@@ -343,9 +378,19 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             _status.Text = Loc.T("subs.httpsOnly");
             return;
         }
+
+        var oldName = info.Name;
+        var oldUrl = info.Url;
         info.Name = result.Value.Name;
         info.Url = result.Value.Url;
-        SubscriptionService.Save();
+        if (!SubscriptionService.Save())
+        {
+            info.Name = oldName;
+            info.Url = oldUrl;
+            _status.Text = SubscriptionService.SaveError;
+            Rebuild();
+            return;
+        }
         Rebuild();
     }
 
@@ -353,12 +398,22 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (Window is null)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         if (AppHost.Settings.ConfirmDestructiveActions)
         {
             if (!await Dialogs.ConfirmAsync(Window, Loc.T("ui.confirmDeleteTitle"), Loc.F("subs.deleteConfirm", info.Name)))
                 return;
         }
-        SubscriptionService.Delete(info);
+        if (!SubscriptionService.Delete(info))
+        {
+            _status.Text = SubscriptionService.SaveError;
+            Rebuild();
+            return;
+        }
         _selectedId = null;
         Rebuild();
     }

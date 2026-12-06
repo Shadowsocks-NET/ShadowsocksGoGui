@@ -58,10 +58,34 @@ public class PrivacyTests
 
         var stored = ProtectedFile.Protect(plaintext);
 
+        Assert.True(stored.Success);
         if (OperatingSystem.IsWindows())
-            Assert.NotEqual(plaintext, stored);
-        Assert.Equal(plaintext, ProtectedFile.Unprotect(stored));
-        Assert.Equal(plaintext, ProtectedFile.Unprotect(plaintext));
+            Assert.NotEqual(plaintext, stored.Text);
+        var loaded = ProtectedFile.Unprotect(stored.Text);
+        Assert.True(loaded.Success);
+        Assert.Equal(plaintext, loaded.Text);
+        var legacy = ProtectedFile.Unprotect(plaintext);
+        Assert.True(legacy.Success);
+        Assert.Equal(plaintext, legacy.Text);
+    }
+
+    [Fact]
+    public void ProtectedFile_InvalidEnvelopeFailsClosed()
+    {
+        var result = ProtectedFile.Unprotect("""{"v":1,"data":"not-base64"}""");
+
+        Assert.False(result.Success);
+        Assert.Equal("", result.Text);
+        Assert.NotEqual("", result.Error);
+    }
+
+    [Fact]
+    public void ProtectedFile_EncryptedEnvelopeIsNotTreatedAsPlaintext()
+    {
+        var result = ProtectedFile.Unprotect("""{"v":1,"data":"AAAA"}""");
+
+        Assert.False(result.Success);
+        Assert.Equal("", result.Text);
     }
 
     [Fact]

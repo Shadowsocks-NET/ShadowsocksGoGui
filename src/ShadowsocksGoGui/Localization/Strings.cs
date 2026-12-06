@@ -350,6 +350,9 @@ public static class Strings
         ["subs.urlHidden"] = T("订阅地址包含访问令牌，默认隐藏。", "The subscription URL contains an access token and is hidden by default."),
         ["subs.urlSecretHint"] = T("这个地址是 bearer token：拿到它就能拉取全部节点。请勿截图或分享。", "This URL is a bearer token: anyone who has it can fetch all nodes. Do not screenshot or share it."),
         ["subs.httpsOnly"] = T("仅支持 https:// 订阅地址。", "Only https:// subscription URLs are supported."),
+        ["subs.storageUnreadable"] = T("无法读取订阅文件，原文件已保留。", "The subscription file could not be read; the original file was kept."),
+        ["subs.storageReadOnly"] = T("订阅文件处于只读保护状态；请先修复或恢复它。", "Subscription storage is read-only until the file is repaired or restored."),
+        ["subs.storageWriteFailed"] = T("无法保存订阅文件。", "The subscription file could not be saved."),
         ["subs.fetchingHost"] = T("正在获取 {0}…", "Fetching {0}…"),
 
         // Settings

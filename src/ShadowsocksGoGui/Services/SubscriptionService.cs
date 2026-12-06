@@ -55,7 +55,17 @@ public static class SubscriptionService
 {
     private static List<SubscriptionInfo> _subs = new();
     private static bool _loaded;
+    private static string _loadError = "";
+    private static string _saveError = "";
     public static event EventHandler? Changed;
+
+    /// <summary>Set when the existing file could not be read; writes are blocked until it is repaired.</summary>
+    public static string LoadError => _loadError;
+
+    /// <summary>Last write error; unlike <see cref="LoadError"/>, writes may be retried.</summary>
+    public static string SaveError => _saveError;
+
+    public static bool IsReadOnly => _loadError.Length > 0;
 
     public static IReadOnlyList<SubscriptionInfo> All()
     {
@@ -66,18 +76,33 @@ public static class SubscriptionService
     public static void Reload()
     {
         _loaded = true;
-        AppPaths.EnsureCreated();
+        _loadError = "";
+        _saveError = "";
         try
         {
+            AppPaths.EnsureCreated();
             if (File.Exists(AppPaths.SubscriptionsFile))
             {
-                var wrapper = JsonSerializer.Deserialize<Wrapper>(
-                    ProtectedFile.Unprotect(File.ReadAllText(AppPaths.SubscriptionsFile)));
-                _subs = wrapper?.Subscriptions ?? new List<SubscriptionInfo>();
+                var unprotected = ProtectedFile.Unprotect(File.ReadAllText(AppPaths.SubscriptionsFile));
+                if (!unprotected.Success)
+                {
+                    _loadError = Loc.T("subs.storageUnreadable") + " " + unprotected.Error;
+                    _subs = new List<SubscriptionInfo>();
+                }
+                else
+                {
+                    var wrapper = JsonSerializer.Deserialize<Wrapper>(unprotected.Text);
+                    _subs = wrapper?.Subscriptions ?? new List<SubscriptionInfo>();
+                }
+            }
+            else
+            {
+                _subs = new List<SubscriptionInfo>();
             }
         }
-        catch
+        catch (Exception ex)
         {
+            _loadError = Loc.T("subs.storageUnreadable") + " " + ex.Message;
             _subs = new List<SubscriptionInfo>();
         }
         Changed?.Invoke(null, EventArgs.Empty);
@@ -88,39 +113,85 @@ public static class SubscriptionService
         public List<SubscriptionInfo> Subscriptions { get; set; } = new();
     }
 
-    public static void Save()
+    /// <summary>Persists the current list. Returns false without touching the file when that is unsafe.</summary>
+    public static bool Save()
     {
-        AppPaths.EnsureCreated();
-        var json = JsonSerializer.Serialize(new Wrapper { Subscriptions = _subs },
-            new JsonSerializerOptions { WriteIndented = true });
-        // Node passwords are stored as-is, so keep the file private on Unix.
-        AtomicFile.WriteAllText(AppPaths.SubscriptionsFile, ProtectedFile.Protect(json));
-        AppPaths.RestrictFile(AppPaths.SubscriptionsFile);
-        // The previous version is a second plaintext copy of every URL and PSK.
-        AtomicFile.DeleteBackup(AppPaths.SubscriptionsFile);
-        Changed?.Invoke(null, EventArgs.Empty);
+        _saveError = "";
+        if (IsReadOnly)
+        {
+            _saveError = Loc.T("subs.storageReadOnly");
+            return false;
+        }
+
+        try
+        {
+            AppPaths.EnsureCreated();
+            var json = JsonSerializer.Serialize(new Wrapper { Subscriptions = _subs },
+                new JsonSerializerOptions { WriteIndented = true });
+            var protectedText = ProtectedFile.Protect(json);
+            if (!protectedText.Success)
+            {
+                _saveError = Loc.T("subs.storageWriteFailed") + " " + protectedText.Error;
+                return false;
+            }
+
+            AtomicFile.WriteAllText(AppPaths.SubscriptionsFile, protectedText.Text);
+            AppPaths.RestrictFile(AppPaths.SubscriptionsFile);
+            // The previous version is a second plaintext copy of every URL and PSK.
+            AtomicFile.DeleteBackup(AppPaths.SubscriptionsFile);
+            Changed?.Invoke(null, EventArgs.Empty);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _saveError = Loc.T("subs.storageWriteFailed") + " " + ex.Message;
+            return false;
+        }
     }
 
-    public static SubscriptionInfo Add(string name, string url)
+    public static SubscriptionInfo? Add(string name, string url)
     {
+        if (IsReadOnly)
+        {
+            _saveError = Loc.T("subs.storageReadOnly");
+            return null;
+        }
+
         var info = new SubscriptionInfo { Name = name.Trim(), Url = url.Trim() };
         _subs.Add(info);
-        Save();
-        return info;
+        if (Save())
+            return info;
+
+        _subs.Remove(info);
+        return null;
     }
 
-    public static void Delete(SubscriptionInfo info)
+    public static bool Delete(SubscriptionInfo info)
     {
-        _subs.RemoveAll(s => s.Id == info.Id);
-        Save();
-        // Do not leave the removed subscription, including its node passwords, in the
-        // previous-version backup.
-        AtomicFile.DeleteBackup(AppPaths.SubscriptionsFile);
+        if (IsReadOnly)
+        {
+            _saveError = Loc.T("subs.storageReadOnly");
+            return false;
+        }
+
+        var index = _subs.FindIndex(s => s.Id == info.Id);
+        if (index < 0)
+            return true;
+
+        var removed = _subs[index];
+        _subs.RemoveAt(index);
+        if (Save())
+            return true;
+
+        _subs.Insert(index, removed);
+        return false;
     }
 
     public static async Task<(bool Ok, string Message)> UpdateAsync(
         SubscriptionInfo info, IProgress<string>? progress = null, CancellationToken ct = default)
     {
+        if (IsReadOnly)
+            return (false, LoadError);
         if (string.IsNullOrWhiteSpace(info.Url))
             return (false, "No subscription URL.");
         if (!SafeHttp.TryParseHttps(info.Url, out _, out _))
@@ -145,7 +216,8 @@ public static class SubscriptionService
             info.Nodes = nodes;
             info.LastUpdated = DateTime.Now;
             info.LastError = "";
-            Save();
+            if (!Save())
+                return (false, SaveError);
             if (nodes.Count == 0)
                 return (true, Loc.T("subs.noNodesFound"));
             var summary = Loc.F("subs.updateSummary", nodes.Count, nodes.Count(n => n.Supported));
