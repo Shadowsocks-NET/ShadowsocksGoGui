@@ -415,8 +415,8 @@ public static class AppUpdateService
             }
         }
 
-        Diag.Log("AppUpdateService: no digest available for this asset, skipping verification");
-        return true;
+        Diag.Log("AppUpdateService: no digest or checksum available for this asset, refusing to install");
+        return false;
     }
 
     private static async Task<Dictionary<string, string>?> TryGetChecksumsAsync(string tag, CancellationToken ct)

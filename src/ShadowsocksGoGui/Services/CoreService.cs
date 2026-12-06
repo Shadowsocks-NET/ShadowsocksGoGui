@@ -566,24 +566,35 @@ public sealed class CoreService
                 }
             }
 
-            if (coreEntry is null)
-                return (false, "The archive did not contain a shadowsocks-go executable.");
+            if (coreEntry is null || new FileInfo(coreEntry).Length == 0)
+                return (false, "The archive did not contain a usable shadowsocks-go executable.");
 
             Directory.CreateDirectory(AppPaths.CoreDir);
             var destination = Path.Combine(AppPaths.CoreDir, Path.GetFileName(coreEntry));
 
-            // Land the new binary next to the old one and swap atomically, so a failed copy
-            // never leaves the user without a working core.
-            var staged = destination + ".new";
-            File.Copy(coreEntry, staged, overwrite: true);
-            AtomicFile.Replace(staged, destination);
+            // Stage next to the old binary, prove that the new binary can report its version,
+            // and only then swap it in. A malformed or truncated archive must leave the
+            // working core untouched.
+            var staged = OperatingSystem.IsWindows() ? destination + ".new.exe" : destination + ".new";
+            try
+            {
+                File.Copy(coreEntry, staged, overwrite: true);
+                if (!OperatingSystem.IsWindows())
+                    SetExecutable(staged);
 
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(destination, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                var version = await GetVersionAsync(staged, ct);
+                if (string.IsNullOrEmpty(version))
+                    return (false, "The downloaded core failed its version check; the existing core was kept.");
 
-            var version = await GetVersionAsync(destination, ct);
-            return (true, string.IsNullOrEmpty(version) ? $"Installed to {destination}" : version);
+                AtomicFile.Replace(staged, destination);
+                if (!OperatingSystem.IsWindows())
+                    SetExecutable(destination);
+                return (true, version);
+            }
+            finally
+            {
+                try { if (File.Exists(staged)) File.Delete(staged); } catch { }
+            }
         }
         catch (Exception ex)
         {
@@ -593,5 +604,13 @@ public sealed class CoreService
         {
             try { Directory.Delete(tempDir, true); } catch { }
         }
+    }
+
+    private static void SetExecutable(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
     }
 }
