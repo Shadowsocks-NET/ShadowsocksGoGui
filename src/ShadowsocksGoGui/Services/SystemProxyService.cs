@@ -20,8 +20,19 @@ public static class SystemProxyService
 
     private static readonly object Gate = new();
     private static ProxySnapshot? _snapshot;
+    private static bool _active;
 
     public static bool IsSupported => OperatingSystem.IsWindows();
+
+    /// <summary>True after this process successfully wrote its proxy settings.</summary>
+    public static bool IsActive
+    {
+        get
+        {
+            lock (Gate)
+                return _active;
+        }
+    }
 
     static SystemProxyService()
     {
@@ -72,6 +83,7 @@ public static class SystemProxyService
 
         lock (Gate)
         {
+            _active = false;
             try
             {
                 using var key = Registry.CurrentUser.CreateSubKey(InternetSettingsKeyPath, true);
@@ -87,7 +99,10 @@ public static class SystemProxyService
                     key.GetValue("AutoConfigURL") is null &&
                     !autoDetectEnabled &&
                     key.GetValue("ProxyOverride") is string { Length: > 0 })
+                {
+                    _active = true;
                     return;
+                }
 
                 key.SetValue("ProxyServer", endpoint.Value, RegistryValueKind.String);
                 if (key.GetValue("ProxyOverride") is not string { Length: > 0 })
@@ -97,10 +112,12 @@ public static class SystemProxyService
                 key.SetValue("AutoDetect", 0, RegistryValueKind.DWord);
                 key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
                 NotifySettingsChanged();
+                _active = true;
                 Diag.Log($"SystemProxy: enabled {endpoint.Description} ({endpoint.Value})");
             }
             catch (Exception ex)
             {
+                _active = false;
                 Diag.Exception("SystemProxy.Enable", ex);
             }
         }
@@ -114,6 +131,7 @@ public static class SystemProxyService
 
         lock (Gate)
         {
+            _active = false;
             if (_snapshot is not { } snapshot)
                 return;
 
