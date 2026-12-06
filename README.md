@@ -36,6 +36,7 @@ macOS assets are unsigned and not notarized; on first launch you may need to rig
 
 - **Home**: select, start, and stop the current profile; see an overview of servers, clients, routes, and API listeners. When the REST API is enabled, the GUI periodically requests `/api/ssm/v1/servers` and each server's `stats` endpoint to show up/down traffic, packets, TCP/UDP sessions, and per-user statistics. It can clear counters and copy or clear the core log.
 - **Profiles**: create, delete, edit, copy, rename, import, and export any number of profiles; edit every section of the ss-go configuration (`servers`, `clients`, `clientGroups`, `dns`, `router`, `api`, `certs`, and more). Server, client, and rule entries are collapsed by default and built on demand when expanded. Route-rule clients are selected from the clients and client groups already defined in the profile.
+- **Reliability**: profile, rule-set, settings, and subscription writes use an atomic replace with a `.bak` copy for recovery; deleting or renaming a profile also removes its backup. GUI self-updates refuse to install when neither a per-asset digest nor a checksum is available.
 - **Domain & Prefix Sets**: maintain global domain sets and IP prefix sets; download common rule sources online, import local files, create empty sets, edit sources, and preview rules. On download, v2ray `domain:` / `full:` / `regex:` entries are normalized to ss-go `suffix:` / `domain:` / `regexp:`.
 - **Subscriptions**: supports SIP008 JSON, Base64 node lists, and `ss://` links; update one or all subscriptions online, mark node availability, and add nodes as clients, merge them into a client group, or create a new profile directly. ss-go v1.15 only implements Shadowsocks 2022; classic AEAD nodes are marked unavailable.
 - **Settings**: core path (when left blank, the GUI searches the data-directory `core/`, the application directory, and `PATH`), version detection, GitHub Releases update checks and automatic downloads, GUI self-update (download `.tar.zst`, verify SHA-256, replace the current exe, and restart), UI language (Simplified Chinese / English), theme, log level, traffic refresh interval, delete confirmation, subscription update checks on startup, and more.
@@ -51,7 +52,7 @@ dotnet build src/ShadowsocksGoGui/ShadowsocksGoGui.csproj
 dotnet run --project src/ShadowsocksGoGui/ShadowsocksGoGui.csproj
 ```
 
-Unit tests (configuration I/O, subscription parsing, rule mapping, and version comparison):
+Unit tests (configuration I/O and atomic replacement, subscription parsing, rule mapping, and version comparison):
 
 ```powershell
 dotnet test tests/ShadowsocksGoGui.Tests/ShadowsocksGoGui.Tests.csproj
