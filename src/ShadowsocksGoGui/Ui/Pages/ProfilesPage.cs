@@ -461,7 +461,11 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 return;
         }
         _dirty = false;
-        AppHost.DeleteProfile(_loadedProfile);
+        if (!AppHost.DeleteProfile(_loadedProfile))
+        {
+            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), Loc.F("profiles.deleteFailed", _loadedProfile));
+            return;
+        }
         BuildProfileList();
     }
 

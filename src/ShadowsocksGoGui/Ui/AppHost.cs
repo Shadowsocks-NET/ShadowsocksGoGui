@@ -180,10 +180,11 @@ public static class AppHost
         SelectProfile(created, force: true);
     }
 
-    public static void DeleteProfile(string name)
+    public static bool DeleteProfile(string name)
     {
         var wasCurrent = name == CurrentProfileName;
-        ProfileStore.Delete(name);
+        if (!ProfileStore.Delete(name))
+            return false;
 
         if (wasCurrent)
         {
@@ -192,6 +193,7 @@ public static class AppHost
             SelectProfile(remaining.FirstOrDefault(), force: true, saveCurrent: false);
         }
         NotifyProfilesChanged();
+        return true;
     }
 
     public static void RenameProfile(string oldName, string newName)

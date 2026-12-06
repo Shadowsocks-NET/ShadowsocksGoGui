@@ -58,15 +58,28 @@ internal static class AtomicFile
             File.Move(source, destination);
     }
 
-    /// <summary>Deletes a file together with its backup and any temporary siblings.</summary>
-    public static void Delete(string path)
+    /// <summary>
+    /// Deletes a file together with its backup and any temporary siblings.
+    /// Returns false when the main file could not be removed, e.g. because it is locked.
+    /// </summary>
+    public static bool Delete(string path)
     {
         var full = Path.GetFullPath(path);
         lock (Gate)
         {
-            TryDelete(full);
+            try
+            {
+                File.Delete(full);
+            }
+            catch (Exception ex)
+            {
+                Diag.Exception("AtomicFile.Delete", ex);
+                return false;
+            }
+
             TryDelete(full + ".bak");
             DeleteTemps(full);
+            return true;
         }
     }
 

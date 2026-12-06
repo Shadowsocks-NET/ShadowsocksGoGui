@@ -117,7 +117,7 @@ public static class ProfileStore
         return target;
     }
 
-    public static void Delete(string name) => AtomicFile.Delete(PathFor(name));
+    public static bool Delete(string name) => AtomicFile.Delete(PathFor(name));
 
     public static string Import(string sourcePath)
     {

@@ -239,6 +239,7 @@ public static class Strings
         ["profiles.validationTitle"] = T("配置校验", "Validation"),
         ["profiles.reloadDiscard"] = T("放弃修改并重新加载？", "Discard changes and reload?"),
         ["profiles.deleteConfirm"] = T("删除配置文件“{0}”？", "Delete profile \"{0}\"?"),
+        ["profiles.deleteFailed"] = T("无法删除配置文件“{0}”。它可能正被其他程序占用，或当前用户没有写入权限。", "Could not delete profile \"{0}\". It may be in use by another program, or you may not have permission."),
         ["profiles.duplicateName"] = T("{0} 副本", "{0} copy"),
         ["profiles.sectionServers"] = T("服务器", "Servers"),
         ["profiles.sectionServersDesc"] = T("对外提供代理服务的入口（SOCKS5 / HTTP / SS2022 / 透明代理等）。", "Listening services (SOCKS5, HTTP, SS2022, transparent proxy, …)."),
