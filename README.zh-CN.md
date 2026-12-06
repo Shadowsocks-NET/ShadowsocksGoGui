@@ -9,6 +9,13 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.4.3 更新
+
+- 点击配置列表只会打开对应编辑器，不再把该配置设为当前配置，也不会重启核心或修改系统代理。
+- 当前启用的配置显示绿色“当前”标记；未启用的配置显示“启用此配置”按钮，只有点击它才会切换当前配置和核心。
+- 保存未启用的配置只写入对应 JSON 文件；新建、导入和复制的配置只打开编辑器，不会自动启用。
+- 编辑器中的下拉选项和默认值改为按正在编辑的配置计算，不再使用当前启用配置的数据。
+
 ## v1.4.2 更新
 
 - 配置文件、设置、规则集和订阅改为原子写入，并保留 `.bak` 恢复备份；删除或重命名 profile 时会清理备份，删除失败会明确提示，不再静默保留文件。
@@ -32,10 +39,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.4.2-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.4.3-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.4.2 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.4.3 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`

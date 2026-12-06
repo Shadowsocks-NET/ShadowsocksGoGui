@@ -6,6 +6,13 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.4.3
+
+- Clicking a profile in the editor list now only opens it for editing. It no longer makes that profile active, restarts the core, or changes the system proxy.
+- The active profile is marked with a green **Active** badge. Inactive profiles show a **Use this profile** button; only that button switches the active profile and core.
+- Saving an inactive profile writes only its JSON file. New, imported, and duplicated profiles open in the editor without being activated.
+- Drop-down choices and default values in the editor now come from the profile being edited instead of the active profile.
+
 ## What's new in v1.4.2
 
 - Profile, settings, rule-set, and subscription writes are atomic with a `.bak` recovery copy. Deleting or renaming a profile also removes its backup, and a failed deletion is reported instead of silently leaving the file behind.
@@ -29,10 +36,10 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained single-file build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.4.2-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
+`ShadowsocksGoGui-v1.4.3-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
-v1.4.2 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
+v1.4.3 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
 
 - Windows / Linux / macOS: `.tar.zst`
 - Checksums: `SHA256SUMS.txt`
