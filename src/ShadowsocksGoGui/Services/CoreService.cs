@@ -111,19 +111,60 @@ public sealed class CoreService
         return "";
     }
 
+    /// <summary>
+    /// Returns the directory that contains the configured core executable.
+    /// Relative paths in a core configuration are resolved against this directory.
+    /// </summary>
+    public static string GetCoreDirectory(AppSettings settings) =>
+        GetCoreDirectory(LocateExecutable(settings));
+
+    public static string GetCoreDirectory(string exePath) =>
+        ResolveExecutableDirectory(exePath) ?? AppContext.BaseDirectory;
+
+    private static string? ResolveExecutableDirectory(string exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath))
+            return null;
+        try
+        {
+            var directory = Path.GetDirectoryName(Path.GetFullPath(exePath));
+            return !string.IsNullOrEmpty(directory) && Directory.Exists(directory) ? directory : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Creates the start info for the core and pins its working directory to the
+    /// core executable's folder. When the GUI is launched from the Windows startup
+    /// entry, the current directory is typically System32, so core-relative paths
+    /// such as maxmind-geoip/Country.mmdb would otherwise fail to resolve.
+    /// </summary>
+    private static ProcessStartInfo CreateCoreStartInfo(string exePath)
+    {
+        var psi = new ProcessStartInfo(exePath)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+
+        if (ResolveExecutableDirectory(exePath) is { } directory)
+            psi.WorkingDirectory = directory;
+
+        return psi;
+    }
+
     public static async Task<string> GetVersionAsync(string exePath, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
             return "";
         try
         {
-            var psi = new ProcessStartInfo(exePath)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
+            var psi = CreateCoreStartInfo(exePath);
             psi.ArgumentList.Add("-version");
 
             using var p = Process.Start(psi);
@@ -159,13 +200,7 @@ public sealed class CoreService
             return (false, "shadowsocks-go executable not found.");
         try
         {
-            var psi = new ProcessStartInfo(exePath)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
+            var psi = CreateCoreStartInfo(exePath);
             psi.ArgumentList.Add("-confPath");
             psi.ArgumentList.Add(configPath);
             psi.ArgumentList.Add("-testConf");
@@ -209,13 +244,7 @@ public sealed class CoreService
         if (IsRunning)
             return new CoreRunResult { Success = false, Message = "Already running." };
 
-        var psi = new ProcessStartInfo(exePath)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        var psi = CreateCoreStartInfo(exePath);
         psi.ArgumentList.Add("-confPath");
         psi.ArgumentList.Add(configPath);
         psi.ArgumentList.Add("-zapConf");

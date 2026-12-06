@@ -78,7 +78,8 @@ public static class ProfileSwitcher
 
         try { AppHost.SaveCurrent(); } catch { }
 
-        var errors = ConfigValidator.Validate(cfg)
+        var core = CoreService.LocateExecutable(AppHost.Settings);
+        var errors = ConfigValidator.Validate(cfg, CoreService.GetCoreDirectory(core))
             .Where(i => i.Severity == IssueSeverity.Error)
             .ToList();
         if (errors.Count > 0)
@@ -94,7 +95,6 @@ public static class ProfileSwitcher
                 return new CoreStartOutcome(false, Cancelled: true, Error: Loc.T("ui.notRunning"));
         }
 
-        var core = CoreService.LocateExecutable(AppHost.Settings);
         if (core.Length == 0)
         {
             var error = Loc.T("home.coreNotFound") + " — " + Loc.T("home.coreHint");

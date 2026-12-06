@@ -202,7 +202,7 @@ public sealed class HomePage : UserControl, IDisposable
         grid.Children.Add(UiKit.KV(Loc.T("home.apiListeners"), cfg.Api.Listeners.Count.ToString()));
         _overviewHost.Children.Add(grid);
 
-        var issues = ConfigValidator.Validate(cfg);
+        var issues = ConfigValidator.Validate(cfg, AppHost.CoreDirectory);
         var errors = issues.Count(i => i.Severity == IssueSeverity.Error);
         if (errors == 0)
         {

@@ -38,9 +38,12 @@ public sealed class ValidationIssue
 /// </summary>
 public static class ConfigValidator
 {
-    public static List<ValidationIssue> Validate(ConfigFile cfg)
+    /// <summary>Validates a core configuration and reports issues found.</summary>
+    /// <param name="relativePathBase">Directory used to resolve relative file paths; defaults to the process current directory.</param>
+    public static List<ValidationIssue> Validate(ConfigFile cfg, string? relativePathBase = null)
     {
         var issues = new List<ValidationIssue>();
+        var pathBase = string.IsNullOrWhiteSpace(relativePathBase) ? Environment.CurrentDirectory : relativePathBase;
         void Err(string key, string path, params object?[] args) =>
             issues.Add(new ValidationIssue { Severity = IssueSeverity.Error, Key = key, Path = path, Args = args });
         void Warn(string key, string path, params object?[] args) =>
@@ -263,7 +266,7 @@ public static class ConfigValidator
                 Err("v.routeMissingDomainSet", "router.domainSets", ds.Name);
             if (ds.Type is not ("" or "text" or "gob"))
                 Err("v.badPaddingPolicy", "router.domainSets", ds.Type);
-            WarnIfFileMissing(ds.Path, "router.domainSets", ds.Name, Warn);
+            WarnIfFileMissing(ds.Path, "router.domainSets", ds.Name, Warn, pathBase);
         }
         foreach (var ps in cfg.Router.PrefixSets)
         {
@@ -274,7 +277,7 @@ public static class ConfigValidator
             }
             if (!prefixSetNames.Add(ps.Name))
                 Err("v.routeMissingPrefixSet", "router.prefixSets", ps.Name);
-            WarnIfFileMissing(ps.Path, "router.prefixSets", ps.Name, Warn);
+            WarnIfFileMissing(ps.Path, "router.prefixSets", ps.Name, Warn, pathBase);
         }
 
         var allClients = clientNames.Concat(groupNames).ToHashSet(StringComparer.Ordinal);
@@ -336,6 +339,13 @@ public static class ConfigValidator
         if (geoNeeded && string.IsNullOrWhiteSpace(cfg.Router.GeoLite2CountryDbPath))
             foreach (var r in cfg.Router.Routes)
                 Err("v.routeGeoNoDb", $"router.routes[{r.Name}]", r.Name);
+        if (!string.IsNullOrWhiteSpace(cfg.Router.GeoLite2CountryDbPath))
+        {
+            if (geoNeeded)
+                ReportIfPathMissing(cfg.Router.GeoLite2CountryDbPath, "router", Err, pathBase);
+            else
+                ReportIfPathMissing(cfg.Router.GeoLite2CountryDbPath, "router", Warn, pathBase);
+        }
 
         if (cfg.Stats.Enabled)
             Warn("v.statsObsolete", "stats");
@@ -376,8 +386,8 @@ public static class ConfigValidator
                     Err("v.certPathEmpty", "certs.certLists", cl.Name);
                 else
                 {
-                    WarnIfPathMissing(cert.CertPath, "certs", Warn);
-                    WarnIfPathMissing(cert.KeyPath, "certs", Warn);
+                    ReportIfPathMissing(cert.CertPath, "certs", Warn, pathBase);
+                    ReportIfPathMissing(cert.KeyPath, "certs", Warn, pathBase);
                 }
             }
         }
@@ -486,7 +496,7 @@ public static class ConfigValidator
         return bits >= 0 && bits <= max;
     }
 
-    private static void WarnIfFileMissing(string path, string location, string name, Action<string, string, object?[]> warn)
+    private static void WarnIfFileMissing(string path, string location, string name, Action<string, string, object?[]> warn, string baseDirectory)
     {
         var kind = location.Contains("prefix", StringComparison.OrdinalIgnoreCase) ? "prefix" : "domain";
         if (string.IsNullOrWhiteSpace(path))
@@ -494,17 +504,20 @@ public static class ConfigValidator
             warn("v.setFileMissing", location, new object?[] { Localization.Loc.Kind(kind), name, "(empty)" });
             return;
         }
-        var full = Path.IsPathRooted(path) ? path : Path.Combine(Environment.CurrentDirectory, path);
+        var full = ResolvePath(path, baseDirectory);
         if (!File.Exists(full))
             warn("v.setFileMissing", location, new object?[] { Localization.Loc.Kind(kind), name, path });
     }
 
-    private static void WarnIfPathMissing(string path, string location, Action<string, string, object?[]> warn)
+    private static void ReportIfPathMissing(string path, string location, Action<string, string, object?[]> report, string baseDirectory)
     {
         if (string.IsNullOrWhiteSpace(path))
             return;
-        var full = Path.IsPathRooted(path) ? path : Path.Combine(Environment.CurrentDirectory, path);
+        var full = ResolvePath(path, baseDirectory);
         if (!File.Exists(full))
-            warn("v.fileMissing", location, new object?[] { path });
+            report("v.fileMissing", location, new object?[] { path });
     }
+
+    private static string ResolvePath(string path, string baseDirectory) =>
+        Path.IsPathRooted(path) ? path : Path.Combine(baseDirectory, path);
 }
