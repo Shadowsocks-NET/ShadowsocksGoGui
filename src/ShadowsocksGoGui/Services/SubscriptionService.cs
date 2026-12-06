@@ -19,6 +19,14 @@ public sealed class SubscriptionNode
     public string Server { get; set; } = "";
     public int Port { get; set; }
     public string Password { get; set; } = "";
+    public List<string> IdentityPsks { get; set; } = new();
+    public string PaddingPolicy { get; set; } = "";
+    public int DialerFwmark { get; set; }
+    public int DialerTrafficClass { get; set; }
+    public bool EnableTcp { get; set; } = true;
+    public bool DialerTfo { get; set; } = true;
+    public bool EnableUdp { get; set; } = true;
+    public int Mtu { get; set; } = 1500;
     public bool Supported { get; set; }
     public string Note { get; set; } = "";
 
@@ -161,46 +169,27 @@ public static class SubscriptionService
         if (trimmed.Length == 0)
             return (nodes, skipped, "Empty response.");
 
-        // SIP008 JSON is the only supported subscription format. Link lists and
+        // SIP008 JSON and Shadowsocks Go client configs are supported. Link lists and
         // base64-encoded node lists are intentionally not imported.
         if (!trimmed.StartsWith('{') && !trimmed.StartsWith('['))
-            return (nodes, skipped, Loc.T("subs.onlySip008"));
+            return (nodes, skipped, Loc.T("subs.unsupportedFormat"));
 
         try
         {
             using var doc = JsonDocument.Parse(trimmed);
             var root = doc.RootElement;
-            JsonElement servers;
             if (root.ValueKind == JsonValueKind.Array)
-                servers = root;
-            else if (root.TryGetProperty("servers", out var s))
-                servers = s;
-            else
-                return (nodes, skipped, "Unrecognized JSON subscription.");
+                return ParseSip008(root);
 
-            foreach (var e in servers.EnumerateArray())
+            if (root.ValueKind == JsonValueKind.Object)
             {
-                var method = GetString(e, "method");
-                var server = GetString(e, "server");
-                var port = GetInt(e, "server_port");
-                var password = GetString(e, "password");
-                var remarks = GetString(e, "remarks");
-                if (remarks.Length == 0) remarks = GetString(e, "name");
-                var plugin = GetString(e, "plugin");
-                var node = BuildNode(remarks, method, server, port, password);
-                if (node is null)
-                {
-                    skipped++;
-                    continue;
-                }
-                if (plugin.Length > 0)
-                {
-                    node.Supported = false;
-                    node.Note = "Plugin " + plugin + " is not supported by shadowsocks-go.";
-                }
-                nodes.Add(node);
+                if (root.TryGetProperty("servers", out var servers))
+                    return ParseSip008(servers);
+                if (root.TryGetProperty("clients", out var clients))
+                    return ParseShadowsocksGoClients(clients);
             }
-            return (nodes, skipped, null);
+
+            return (nodes, skipped, "Unrecognized JSON subscription.");
         }
         catch (Exception ex)
         {
@@ -208,18 +197,154 @@ public static class SubscriptionService
         }
     }
 
+    private static (List<SubscriptionNode> Nodes, int Skipped, string? Error) ParseSip008(JsonElement servers)
+    {
+        var nodes = new List<SubscriptionNode>();
+        var skipped = 0;
+        foreach (var e in servers.EnumerateArray())
+        {
+            var method = GetString(e, "method");
+            var server = GetString(e, "server");
+            var port = GetInt(e, "server_port");
+            var password = GetString(e, "password");
+            var remarks = GetString(e, "remarks");
+            if (remarks.Length == 0) remarks = GetString(e, "name");
+            var plugin = GetString(e, "plugin");
+            var node = BuildNode(remarks, method, server, port, password);
+            if (node is null)
+            {
+                skipped++;
+                continue;
+            }
+            if (plugin.Length > 0)
+            {
+                node.Supported = false;
+                node.Note = "Plugin " + plugin + " is not supported by shadowsocks-go.";
+            }
+            nodes.Add(node);
+        }
+        return (nodes, skipped, null);
+    }
+
+    /// <summary>Parses the client list emitted by shadowsocks-uri-generator's ss-go endpoint.</summary>
+    private static (List<SubscriptionNode> Nodes, int Skipped, string? Error) ParseShadowsocksGoClients(
+        JsonElement clients)
+    {
+        var nodes = new List<SubscriptionNode>();
+        var skipped = 0;
+        foreach (var e in clients.EnumerateArray())
+        {
+            var protocol = GetString(e, "protocol");
+            if (protocol.Equals("direct", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!TryParseEndpoint(GetString(e, "endpoint"), out var host, out var port))
+            {
+                skipped++;
+                continue;
+            }
+
+            var node = BuildNode(GetString(e, "name"), protocol, host, port, GetString(e, "psk"));
+            if (node is null)
+            {
+                skipped++;
+                continue;
+            }
+
+            node.EnableTcp = GetBool(e, "enableTCP", true);
+            node.DialerTfo = GetBool(e, "dialerTFO", true);
+            node.EnableUdp = GetBool(e, "enableUDP", true);
+            node.Mtu = GetInt(e, "mtu", 1500);
+            node.DialerFwmark = GetInt(e, "dialerFwmark");
+            node.DialerTrafficClass = GetInt(e, "dialerTrafficClass");
+            node.PaddingPolicy = GetString(e, "paddingPolicy");
+            node.IdentityPsks = GetStringArray(e, "iPSKs");
+
+            if (node.IdentityPsks.Count > 0 &&
+                (node.Method == PskUtil.Aes128 || node.Method == PskUtil.Aes256))
+            {
+                var expected = PskUtil.ExpectedKeyLength(node.Method);
+                if (node.IdentityPsks.Any(ipsk => PskUtil.DecodedLength(ipsk) != expected))
+                {
+                    node.Supported = false;
+                    node.Note = $"Every identity PSK must be base64 of {expected} bytes.";
+                }
+            }
+
+            nodes.Add(node);
+        }
+        return (nodes, skipped, null);
+    }
+
     private static string GetString(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
-    private static int GetInt(JsonElement e, string name)
+    private static int GetInt(JsonElement e, string name, int fallback = 0)
     {
-        if (!e.TryGetProperty(name, out var v)) return 0;
+        if (!e.TryGetProperty(name, out var v)) return fallback;
         return v.ValueKind switch
         {
             JsonValueKind.Number => v.GetInt32(),
-            JsonValueKind.String => int.TryParse(v.GetString(), out var i) ? i : 0,
-            _ => 0,
+            JsonValueKind.String => int.TryParse(v.GetString(), out var i) ? i : fallback,
+            _ => fallback,
         };
+    }
+
+    private static bool GetBool(JsonElement e, string name, bool fallback)
+    {
+        if (!e.TryGetProperty(name, out var v)) return fallback;
+        if (v.ValueKind == JsonValueKind.True) return true;
+        if (v.ValueKind == JsonValueKind.False) return false;
+        if (v.ValueKind == JsonValueKind.String && bool.TryParse(v.GetString(), out var b)) return b;
+        return fallback;
+    }
+
+    private static List<string> GetStringArray(JsonElement e, string name)
+    {
+        var values = new List<string>();
+        if (!e.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Array)
+            return values;
+        foreach (var item in v.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+                continue;
+            var value = item.GetString();
+            if (!string.IsNullOrEmpty(value))
+                values.Add(value);
+        }
+        return values;
+    }
+
+    private static bool TryParseEndpoint(string endpoint, out string host, out int port)
+    {
+        host = "";
+        port = 0;
+        endpoint = endpoint.Trim();
+        if (endpoint.Length == 0)
+            return false;
+
+        string hostPort;
+        if (endpoint.StartsWith('['))
+        {
+            var end = endpoint.IndexOf(']');
+            if (end <= 1)
+                return false;
+            host = endpoint[1..end];
+            var rest = endpoint[(end + 1)..];
+            if (!rest.StartsWith(':'))
+                return false;
+            hostPort = rest[1..];
+        }
+        else
+        {
+            var colon = endpoint.LastIndexOf(':');
+            if (colon <= 0)
+                return false;
+            host = endpoint[..colon];
+            hostPort = endpoint[(colon + 1)..];
+        }
+
+        return int.TryParse(hostPort, out port) && port is > 0 and <= 65535;
     }
 
     private static SubscriptionNode? BuildNode(string name, string method, string server, int port, string password)
@@ -269,19 +394,7 @@ public static class SubscriptionService
         foreach (var node in nodes.Where(n => n.Supported))
         {
             var unique = UniqueClientName(cfg, node.Name.Length > 0 ? node.Name : node.Server);
-            var client = new ClientConfig
-            {
-                Name = unique,
-                Protocol = node.Method,
-                Endpoint = node.Endpoint,
-                EnableTcp = true,
-                DialerTfo = true,
-                EnableUdp = true,
-                Mtu = 1500,
-            };
-            if (node.Method is PskUtil.Aes128 or PskUtil.Aes256)
-                client.Psk = node.Password;
-            cfg.Clients.Add(client);
+            cfg.Clients.Add(CreateClientFromNode(node, unique));
             added.Add(unique);
         }
 
@@ -310,6 +423,28 @@ public static class SubscriptionService
         return added;
     }
 
+    private static ClientConfig CreateClientFromNode(SubscriptionNode node, string name)
+    {
+        var client = new ClientConfig
+        {
+            Name = name,
+            Protocol = node.Method,
+            Endpoint = node.Endpoint,
+            EnableTcp = node.EnableTcp,
+            DialerTfo = node.DialerTfo,
+            EnableUdp = node.EnableUdp,
+            Mtu = node.Mtu > 0 ? node.Mtu : 1500,
+            DialerFwmark = node.DialerFwmark,
+            DialerTrafficClass = node.DialerTrafficClass,
+            PaddingPolicy = node.PaddingPolicy,
+        };
+        if (node.Method is PskUtil.Aes128 or PskUtil.Aes256)
+            client.Psk = node.Password;
+        foreach (var ipsk in node.IdentityPsks)
+            client.IPsks.Add(ipsk);
+        return client;
+    }
+
     public static string CreateProfileFromSubscription(SubscriptionInfo sub, string profileName)
     {
         var cfg = new ConfigFile();
@@ -325,19 +460,7 @@ public static class SubscriptionService
         foreach (var node in usable)
         {
             var unique = UniqueClientName(cfg, node.Name.Length > 0 ? node.Name : node.Server);
-            var client = new ClientConfig
-            {
-                Name = unique,
-                Protocol = node.Method,
-                Endpoint = node.Endpoint,
-                EnableTcp = true,
-                DialerTfo = true,
-                EnableUdp = true,
-                Mtu = 1500,
-            };
-            if (node.Method is PskUtil.Aes128 or PskUtil.Aes256)
-                client.Psk = node.Password;
-            cfg.Clients.Add(client);
+            cfg.Clients.Add(CreateClientFromNode(node, unique));
         }
 
         if (cfg.Clients.Count == 0)

@@ -298,8 +298,8 @@ public static class Strings
 
         // Subscriptions
         ["subs.title"] = T("订阅", "Subscriptions"),
-        ["subs.subtitle"] = T("支持 SIP008 JSON 订阅。", "Supports SIP008 JSON subscriptions."),
-        ["subs.onlySip008"] = T("仅支持 SIP008 JSON 订阅。", "Only SIP008 JSON subscriptions are supported."),
+        ["subs.subtitle"] = T("支持 SIP008 JSON 订阅与 Shadowsocks Go 客户端配置。", "Supports SIP008 JSON subscriptions and Shadowsocks Go client configs."),
+        ["subs.unsupportedFormat"] = T("仅支持 SIP008 JSON 订阅或 Shadowsocks Go 客户端配置。", "Only SIP008 JSON subscriptions or Shadowsocks Go client configs are supported."),
         ["subs.add"] = T("添加订阅", "Add subscription"),
         ["subs.edit"] = T("编辑订阅", "Edit subscription"),
         ["subs.update"] = T("更新", "Update"),

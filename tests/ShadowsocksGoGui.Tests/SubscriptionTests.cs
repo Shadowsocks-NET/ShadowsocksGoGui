@@ -44,6 +44,57 @@ public class SubscriptionTests
     }
 
     [Fact]
+    public void ParseSubscription_ReadsShadowsocksGoClientConfig()
+    {
+        var payload = """
+            {
+              "clients": [
+                {
+                  "name": "node-a",
+                  "endpoint": "[2001:db8::1]:20220",
+                  "protocol": "2022-blake3-aes-128-gcm",
+                  "dialerFwmark": 7,
+                  "dialerTrafficClass": 32,
+                  "enableTCP": false,
+                  "dialerTFO": false,
+                  "enableUDP": false,
+                  "mtu": 1492,
+                  "psk": "qQln3GlVCZi5iJUObJVNCw==",
+                  "iPSKs": [ "oE/s2z9Q8EWORAB8B3UCxw==" ],
+                  "paddingPolicy": "PadAll"
+                },
+                {
+                  "name": "direct",
+                  "protocol": "direct",
+                  "enableTCP": true,
+                  "dialerTFO": true,
+                  "enableUDP": true,
+                  "mtu": 1492
+                }
+              ]
+            }
+            """;
+
+        var (nodes, skipped, error) = SubscriptionService.ParseSubscription(payload);
+
+        Assert.Null(error);
+        Assert.Equal(0, skipped);
+        var node = Assert.Single(nodes);
+        Assert.Equal("node-a", node.Name);
+        Assert.Equal("2001:db8::1", node.Server);
+        Assert.Equal(20220, node.Port);
+        Assert.True(node.Supported);
+        Assert.False(node.EnableTcp);
+        Assert.False(node.DialerTfo);
+        Assert.False(node.EnableUdp);
+        Assert.Equal(1492, node.Mtu);
+        Assert.Equal(7, node.DialerFwmark);
+        Assert.Equal(32, node.DialerTrafficClass);
+        Assert.Equal("PadAll", node.PaddingPolicy);
+        Assert.Equal("oE/s2z9Q8EWORAB8B3UCxw==", Assert.Single(node.IdentityPsks));
+    }
+
+    [Fact]
     public void ParseSubscription_SkipsInvalidServers()
     {
         var payload = """
