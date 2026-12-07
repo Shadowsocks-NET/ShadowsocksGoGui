@@ -376,7 +376,9 @@ public static class AppUpdateService
 
     private static HttpClient CreateHttpClient(TimeSpan timeout)
     {
-        var http = new HttpClient { Timeout = timeout };
+        // Explicit proxy before the first request; see CoreWebProxy for why the ambient
+        // system proxy cannot be relied on.
+        var http = new HttpClient(new HttpClientHandler { Proxy = CoreWebProxy.Instance }) { Timeout = timeout };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/" + CurrentVersionText);
         http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return http;

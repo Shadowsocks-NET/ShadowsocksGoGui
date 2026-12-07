@@ -120,9 +120,7 @@ public sealed class MainWindow : Window
                 Hide();
             }
             _ = RefreshCoreStatusAsync();
-            _ = StartupUpdateCheckAsync();
-            _ = StartupSubscriptionCheckAsync();
-            _ = StartupAutoConnectAsync();
+            _ = StartupSequenceAsync();
             _ = CleanupOldBackupAsync();
         };
         Closing += (_, e) =>
@@ -485,9 +483,41 @@ public sealed class MainWindow : Window
         }
     }
 
+    private bool CanRunStartupNetworkChecks() =>
+        StartupNetworkGate.CanRun(
+            AppHost.Core.IsRunning,
+            SystemProxyService.IsSupported,
+            AppHost.Settings.SyncSystemProxy,
+            // The registry write alone is not enough: requests must have an explicit
+            // HTTP proxy to follow (SOCKS5-only profiles cannot carry .NET traffic).
+            SystemProxyService.IsActive && CoreWebProxy.Current is not null);
+
+    private async Task StartupSequenceAsync()
+    {
+        // Connect first; never let update/subscription requests reveal the real IP before
+        // the proxy is actually up.
+        await StartupAutoConnectAsync();
+        if (!CanRunStartupNetworkChecks())
+        {
+            Diag.Log("Startup: skipping network checks; core or proxy is not ready");
+            return;
+        }
+
+        await Task.Delay(TimeSpan.FromSeconds(5));
+        if (!CanRunStartupNetworkChecks())
+        {
+            Diag.Log("Startup: skipping network checks; core or proxy stopped during startup delay");
+            return;
+        }
+        if (AppHost.Settings.AutoCheckCoreUpdates)
+            _ = StartupUpdateCheckAsync();
+        if (AppHost.Settings.CheckSubscriptionUpdatesOnStartup)
+            _ = StartupSubscriptionCheckAsync();
+    }
+
     private async Task StartupUpdateCheckAsync()
     {
-        if (!AppHost.Settings.AutoCheckCoreUpdates)
+        if (!AppHost.Settings.AutoCheckCoreUpdates || !CanRunStartupNetworkChecks())
             return;
         try
         {
@@ -513,6 +543,8 @@ public sealed class MainWindow : Window
             return;
         foreach (var sub in SubscriptionService.All().ToArray())
         {
+            if (!CanRunStartupNetworkChecks())
+                return;
             try { await SubscriptionService.UpdateAsync(sub); }
             catch { }
         }

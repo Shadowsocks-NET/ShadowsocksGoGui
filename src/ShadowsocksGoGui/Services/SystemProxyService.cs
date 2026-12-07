@@ -9,8 +9,10 @@ using ShadowsocksGoGui.Models;
 namespace ShadowsocksGoGui.Services;
 
 /// <summary>
-/// Mirrors the active core's local HTTP/SOCKS5 listener into the Windows per-user
+/// Mirrors the active core's local HTTP listener into the Windows per-user
 /// Internet Settings proxy, and restores the previous settings when the core stops.
+/// SOCKS5 is not written to Windows Settings because its simple proxy editor only
+/// understands a single host:port HTTP proxy.
 /// </summary>
 public static class SystemProxyService
 {
@@ -20,8 +22,19 @@ public static class SystemProxyService
 
     private static readonly object Gate = new();
     private static ProxySnapshot? _snapshot;
+    private static bool _active;
 
     public static bool IsSupported => OperatingSystem.IsWindows();
+
+    /// <summary>True after this process successfully wrote its proxy settings.</summary>
+    public static bool IsActive
+    {
+        get
+        {
+            lock (Gate)
+                return _active;
+        }
+    }
 
     static SystemProxyService()
     {
@@ -32,46 +45,52 @@ public static class SystemProxyService
     public sealed record ProxyEndpoint(string Value, string Description);
 
     /// <summary>
-    /// Picks a local listener that WinINET can use: HTTP first, then SOCKS5.
-    /// Returns null when the profile has no usable listener.
+    /// Picks the local HTTP listener that WinINET can use. Windows Settings only
+    /// supports a single HTTP proxy in "host:port" form, so SOCKS5 listeners are
+    /// intentionally ignored and the advanced per-protocol syntax is never written.
+    /// Returns null when the profile has no usable HTTP listener.
     /// </summary>
     public static ProxyEndpoint? ResolveEndpoint(ConfigFile? config)
     {
         if (config is null)
             return null;
-
-        var http = FindListener(config, Protocols.Http);
-        var socks = FindListener(config, Protocols.Socks5);
-        if (http is null && socks is null)
+        if (FindHttpListener(config) is not { } httpListener)
         {
-            Diag.Log("SystemProxy: current profile has no usable local HTTP/SOCKS5 listener");
+            Diag.Log("SystemProxy: current profile has no usable local HTTP listener");
             return null;
         }
 
-        var parts = new List<string>(2);
-        var descriptions = new List<string>(2);
-        if (http is { } httpListener)
-        {
-            parts.Add($"http={httpListener.Address};https={httpListener.Address}");
-            descriptions.Add($"HTTP {httpListener.ServerName} {httpListener.Address}");
-        }
-        if (socks is { } socksListener)
-        {
-            parts.Add($"socks={socksListener.Address}");
-            descriptions.Add($"SOCKS5 {socksListener.ServerName} {socksListener.Address}");
-        }
+        return new ProxyEndpoint(
+            httpListener.Address,
+            $"HTTP {httpListener.ServerName} {httpListener.Address}");
+    }
 
-        return new ProxyEndpoint(string.Join(";", parts), string.Join(", ", descriptions));
+    /// <summary>
+    /// The local HTTP listener as an explicit proxy URI for <see cref="CoreWebProxy"/>,
+    /// or null when none is usable. SOCKS5 is deliberately not offered here: .NET's
+    /// HttpClient proxy support only covers HTTP CONNECT.
+    /// </summary>
+    public static Uri? ResolveHttpProxyUri(ConfigFile? config)
+    {
+        if (config is null || FindHttpListener(config) is not { } listener)
+            return null;
+        return Uri.TryCreate("http://" + listener.Address, UriKind.Absolute, out var uri) ? uri : null;
     }
 
     /// <summary>Enables the system proxy for the endpoint, keeping the first snapshot for restoration.</summary>
     public static void Enable(ProxyEndpoint? endpoint)
     {
-        if (!IsSupported || endpoint is null)
+        if (!IsSupported)
             return;
+        if (endpoint is null)
+        {
+            Disable();
+            return;
+        }
 
         lock (Gate)
         {
+            _active = false;
             try
             {
                 using var key = Registry.CurrentUser.CreateSubKey(InternetSettingsKeyPath, true);
@@ -87,7 +106,10 @@ public static class SystemProxyService
                     key.GetValue("AutoConfigURL") is null &&
                     !autoDetectEnabled &&
                     key.GetValue("ProxyOverride") is string { Length: > 0 })
+                {
+                    _active = true;
                     return;
+                }
 
                 key.SetValue("ProxyServer", endpoint.Value, RegistryValueKind.String);
                 if (key.GetValue("ProxyOverride") is not string { Length: > 0 })
@@ -97,10 +119,12 @@ public static class SystemProxyService
                 key.SetValue("AutoDetect", 0, RegistryValueKind.DWord);
                 key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
                 NotifySettingsChanged();
+                _active = true;
                 Diag.Log($"SystemProxy: enabled {endpoint.Description} ({endpoint.Value})");
             }
             catch (Exception ex)
             {
+                _active = false;
                 Diag.Exception("SystemProxy.Enable", ex);
             }
         }
@@ -114,6 +138,7 @@ public static class SystemProxyService
 
         lock (Gate)
         {
+            _active = false;
             if (_snapshot is not { } snapshot)
                 return;
 
@@ -137,15 +162,13 @@ public static class SystemProxyService
 
     private sealed record Listener(string ServerName, string Address);
 
-    private static Listener? FindListener(ConfigFile config, string protocol)
+    private static Listener? FindHttpListener(ConfigFile config)
     {
         foreach (var server in config.Servers)
         {
-            if (!string.Equals(server.Protocol, protocol, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(server.Protocol, Protocols.Http, StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (protocol == Protocols.Http && (server.Http.EnableTls || server.Http.EnableBasicAuth))
-                continue;
-            if (protocol == Protocols.Socks5 && server.Socks5.EnableUserPassAuth)
+            if (server.Http.EnableTls || server.Http.EnableBasicAuth)
                 continue;
 
             foreach (var address in TcpAddresses(server))
