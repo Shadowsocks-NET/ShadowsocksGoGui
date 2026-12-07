@@ -9,8 +9,19 @@ namespace ShadowsocksGoGui.Services;
 /// <summary>Well-known locations for user data, profiles, rule sets, subscriptions and logs.</summary>
 public static class AppPaths
 {
-    public static string DataRoot { get; } = Path.Combine(
+    private static readonly string DefaultDataRoot = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShadowsocksGoGui");
+
+    public static string DataRoot => _dataRootOverride ?? DefaultDataRoot;
+
+    private static string? _dataRootOverride;
+
+    /// <summary>Redirects every data path to a temporary root so storage tests never touch the real user profile.</summary>
+    internal static void UseDataRootForTests(string? root)
+    {
+        _dataRootOverride = root;
+        _hardened = false;
+    }
 
     public static string ProfilesDir => Path.Combine(DataRoot, "profiles");
     public static string RulesDir => Path.Combine(DataRoot, "rules");
