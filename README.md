@@ -6,6 +6,11 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.4.4
+
+- Windows system proxy sync now mirrors only the active profile's local HTTP listener and writes a plain `host:port` proxy. It no longer writes the advanced `http=...;https=...;socks=...` form or falls back to SOCKS5, so Windows Settings can display and edit the proxy correctly.
+- Profiles without a usable HTTP listener do not enable a system proxy; the previous settings are restored.
+
 ## What's new in v1.4.3
 
 - Clicking a profile in the editor list now only opens it for editing. It no longer makes that profile active, restarts the core, or changes the system proxy.
@@ -36,10 +41,10 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained single-file build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.4.3-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
+`ShadowsocksGoGui-v1.4.4-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
-v1.4.3 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
+v1.4.4 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
 
 - Windows / Linux / macOS: `.tar.zst`
 - Checksums: `SHA256SUMS.txt`
@@ -54,7 +59,7 @@ macOS assets are unsigned and not notarized; on first launch you may need to rig
 - **Domain & Prefix Sets**: maintain global domain sets and IP prefix sets; download common rule sources online, import local files, create empty sets, edit sources, and preview rules. On download, v2ray `domain:` / `full:` / `regex:` entries are normalized to ss-go `suffix:` / `domain:` / `regexp:`.
 - **Subscriptions**: supports SIP008 JSON subscriptions and Shadowsocks Go client configs (including the `clients` format produced by `shadowsocks-uri-generator`); update one or all subscriptions online, mark node availability, and add nodes as clients, merge them into a client group, or create a new profile directly. ss-go v1.15 only implements Shadowsocks 2022; classic AEAD nodes are marked unavailable.
 - **Settings**: core path (when left blank, the GUI searches the data-directory `core/`, the application directory, and `PATH`), version detection, GitHub Releases update checks and automatic downloads, GUI self-update (download `.tar.zst`, verify SHA-256, replace the current exe, and restart), UI language (Simplified Chinese / English), theme, log level, traffic refresh interval, delete confirmation, subscription update checks on startup, and more.
-- **Tray & startup**: optional tray icon with background operation after the window is closed; automatic startup after Windows login (current-user `Run` registry entry, portable exe only); start minimized to tray; use a fixed profile or the last-used profile at startup; auto-connect after startup; optional Windows system proxy sync (uses the active profile's HTTP listener first, then SOCKS5; restores the previous proxy when the core stops or the app exits; profile switches keep it enabled); switch profiles directly from the tray menu. If the core is running, it is stopped and restarted with the new profile. A second launch wakes the existing window instead of starting another core. After a successful update and normal start, the previous version backup `ShadowsocksGoGui.exe.old` is removed automatically.
+- **Tray & startup**: optional tray icon with background operation after the window is closed; automatic startup after Windows login (current-user `Run` registry entry, portable exe only); start minimized to tray; use a fixed profile or the last-used profile at startup; auto-connect after startup; optional Windows system proxy sync (uses the active profile's HTTP listener; SOCKS5 is not written to the Windows system proxy; restores the previous proxy when the core stops or the app exits; profile switches keep it enabled); switch profiles directly from the tray menu. If the core is running, it is stopped and restarted with the new profile. A second launch wakes the existing window instead of starting another core. After a successful update and normal start, the previous version backup `ShadowsocksGoGui.exe.old` is removed automatically.
 
 ## Build and run
 

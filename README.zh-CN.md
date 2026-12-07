@@ -9,6 +9,11 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.4.4 更新
+
+- Windows 系统代理同步现在只使用当前配置的本地 HTTP 监听，写入简单的 `host:port`；不再写 `http=...;https=...;socks=...` 高级格式，也不再回退 SOCKS5，Windows 设置页可以正常显示和编辑。
+- 当前配置没有可用 HTTP 监听时不会启用系统代理，并恢复原设置。
+
 ## v1.4.3 更新
 
 - 点击配置列表只会打开对应编辑器，不再把该配置设为当前配置，也不会重启核心或修改系统代理。
@@ -39,10 +44,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.4.3-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.4.4-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.4.3 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.4.4 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`
@@ -72,8 +77,9 @@ macOS 资产未签名/未公证，首次运行可能需要右键选择“打开�
   流量刷新间隔、删除前确认、启动时检查订阅更新等。
 - **托盘与开机启动 / Tray & startup**：可启用托盘图标并在关闭窗口后继续后台运行；支持登录 Windows
   后自动启动（当前用户 `Run` 注册表，仅便携 exe）、启动时最小化到托盘，并可指定一个固定配置或
-  沿用上次关闭时的配置作为启动配置，也可在启动后自动连接。可选同步 Windows 系统代理：优先使用
-  当前配置的 HTTP 监听端口，其次 SOCKS5；停止核心或退出程序时恢复原代理，切换配置时保持开启。
+  沿用上次关闭时的配置作为启动配置，也可在启动后自动连接。可选同步 Windows 系统代理：使用
+  当前配置的 HTTP 监听端口（SOCKS5 不写入 Windows 系统代理）；停止核心或退出程序时恢复原代理，
+  切换配置时保持开启。
   托盘右键菜单可直接切换配置；
   如果核心正在运行，会先停止并用新配置重启。再次启动程序会唤醒已运行的窗口，不会重复启动核心。
   更新到新版本并正常启动后，会自动删除同目录下的上一个版本备份 `ShadowsocksGoGui.exe.old`。
