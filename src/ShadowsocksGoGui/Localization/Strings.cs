@@ -391,7 +391,7 @@ public static class Strings
         ["settings.autoConnect"] = T("启动时自动连接当前配置", "Connect on startup"),
         ["settings.autoConnectHint"] = T("选定启动配置后自动启动核心；配置有错误时不会弹窗，可在主界面查看状态。", "Starts the core after the startup profile is selected. Errors are shown in the main window instead of a dialog."),
         ["settings.syncProxy"] = T("核心运行时同步系统代理", "Sync system proxy while core runs"),
-        ["settings.syncProxyHint"] = T("优先使用当前配置的 HTTP 监听端口，其次 SOCKS5；停止核心或退出程序时恢复原系统代理。切换配置时保持代理开启。", "Uses the current profile's HTTP listener first, then SOCKS5. Restores the previous system proxy when the core stops or the app exits; switching profiles keeps it enabled."),
+        ["settings.syncProxyHint"] = T("使用当前配置的 HTTP 监听端口；SOCKS5 不会写入 Windows 系统代理。停止核心或退出程序时恢复原系统代理。切换配置时保持代理开启。", "Uses the current profile's HTTP listener. SOCKS5 is not written to the Windows system proxy. Restores the previous system proxy when the core stops or the app exits; switching profiles keeps it enabled."),
         ["settings.syncProxyUnsupported"] = T("系统代理同步仅支持 Windows。", "System proxy sync is only available on Windows."),
         ["settings.startupProfile"] = T("启动配置", "Startup profile"),
         ["settings.startupMode"] = T("选择方式", "Mode"),
