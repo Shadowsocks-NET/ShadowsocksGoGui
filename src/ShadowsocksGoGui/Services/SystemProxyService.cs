@@ -44,6 +44,8 @@ public static class SystemProxyService
 
     /// <summary>
     /// Picks a local listener that WinINET can use: HTTP first, then SOCKS5.
+    /// The value is kept in the simple "host:port" form when HTTP is available because
+    /// Windows Settings cannot edit the advanced per-protocol syntax.
     /// Returns null when the profile has no usable listener.
     /// </summary>
     public static ProxyEndpoint? ResolveEndpoint(ConfigFile? config)
@@ -52,27 +54,19 @@ public static class SystemProxyService
             return null;
 
         var http = FindListener(config, Protocols.Http);
-        var socks = FindListener(config, Protocols.Socks5);
-        if (http is null && socks is null)
-        {
-            Diag.Log("SystemProxy: current profile has no usable local HTTP/SOCKS5 listener");
-            return null;
-        }
-
-        var parts = new List<string>(2);
-        var descriptions = new List<string>(2);
         if (http is { } httpListener)
-        {
-            parts.Add($"http={httpListener.Address};https={httpListener.Address}");
-            descriptions.Add($"HTTP {httpListener.ServerName} {httpListener.Address}");
-        }
-        if (socks is { } socksListener)
-        {
-            parts.Add($"socks={socksListener.Address}");
-            descriptions.Add($"SOCKS5 {socksListener.ServerName} {socksListener.Address}");
-        }
+            return new ProxyEndpoint(
+                httpListener.Address,
+                $"HTTP {httpListener.ServerName} {httpListener.Address}");
 
-        return new ProxyEndpoint(string.Join(";", parts), string.Join(", ", descriptions));
+        var socks = FindListener(config, Protocols.Socks5);
+        if (socks is { } socksListener)
+            return new ProxyEndpoint(
+                $"socks={socksListener.Address}",
+                $"SOCKS5 {socksListener.ServerName} {socksListener.Address}");
+
+        Diag.Log("SystemProxy: current profile has no usable local HTTP/SOCKS5 listener");
+        return null;
     }
 
     /// <summary>Enables the system proxy for the endpoint, keeping the first snapshot for restoration.</summary>
