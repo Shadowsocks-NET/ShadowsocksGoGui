@@ -69,6 +69,18 @@ public static class SystemProxyService
         return null;
     }
 
+    /// <summary>
+    /// The local HTTP listener as an explicit proxy URI for <see cref="CoreWebProxy"/>,
+    /// or null when none is usable. SOCKS5 is deliberately not offered here: .NET's
+    /// HttpClient proxy support only covers HTTP CONNECT.
+    /// </summary>
+    public static Uri? ResolveHttpProxyUri(ConfigFile? config)
+    {
+        if (config is null || FindListener(config, Protocols.Http) is not { } listener)
+            return null;
+        return Uri.TryCreate("http://" + listener.Address, UriKind.Absolute, out var uri) ? uri : null;
+    }
+
     /// <summary>Enables the system proxy for the endpoint, keeping the first snapshot for restoration.</summary>
     public static void Enable(ProxyEndpoint? endpoint)
     {

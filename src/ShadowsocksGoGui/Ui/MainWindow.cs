@@ -488,7 +488,9 @@ public sealed class MainWindow : Window
             AppHost.Core.IsRunning,
             SystemProxyService.IsSupported,
             AppHost.Settings.SyncSystemProxy,
-            SystemProxyService.IsActive);
+            // The registry write alone is not enough: requests must have an explicit
+            // HTTP proxy to follow (SOCKS5-only profiles cannot carry .NET traffic).
+            SystemProxyService.IsActive && CoreWebProxy.Current is not null);
 
     private async Task StartupSequenceAsync()
     {

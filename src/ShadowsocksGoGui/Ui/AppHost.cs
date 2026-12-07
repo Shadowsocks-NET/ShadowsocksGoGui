@@ -27,6 +27,9 @@ public static class AppHost
 
     public static void Initialize()
     {
+        // Before any HTTP request: outbound GUI requests resolve the running core's
+        // local HTTP listener per request instead of the cached system proxy.
+        CoreWebProxy.Resolver = () => Core.IsRunning ? SystemProxyService.ResolveHttpProxyUri(CurrentConfig) : null;
         AppPaths.EnsureCreated();
         Settings = AppSettingsStore.Load();
         Loc.SetLanguage(string.IsNullOrWhiteSpace(Settings.Language) ? Loc.ZhHans : Settings.Language);

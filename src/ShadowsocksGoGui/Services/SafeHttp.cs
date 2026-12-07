@@ -23,6 +23,9 @@ public static class SafeHttp
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
             ConnectTimeout = TimeSpan.FromSeconds(20),
+            // Explicit proxy, set before the first request: the ambient DefaultProxy
+            // caches WinINET state and would miss the proxy enabled during startup.
+            Proxy = CoreWebProxy.Instance,
         };
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(45) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/1.0");
