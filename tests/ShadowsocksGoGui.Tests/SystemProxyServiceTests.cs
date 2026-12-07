@@ -38,7 +38,7 @@ public class SystemProxyServiceTests
     }
 
     [Fact]
-    public void ResolveEndpoint_FallsBackToSocksWhenNoHttpListenerExists()
+    public void ResolveEndpoint_ReturnsNullForSocksOnlyProfile()
     {
         const string json = """
             {
@@ -56,8 +56,7 @@ public class SystemProxyServiceTests
 
         var endpoint = SystemProxyService.ResolveEndpoint(ConfigJson.Parse(json));
 
-        Assert.NotNull(endpoint);
-        Assert.Equal("socks=127.0.0.1:1080", endpoint.Value);
+        Assert.Null(endpoint);
     }
 
     [Fact]
