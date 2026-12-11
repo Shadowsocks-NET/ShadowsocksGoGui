@@ -236,20 +236,12 @@ public static class AppUpdateService
             {
                 using var response = await http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct);
                 response.EnsureSuccessStatusCode();
+                if (response.Content.Headers.ContentLength is > MaxArchiveBytes)
+                    return Fail(stagingDir, $"Archive exceeds the {MaxArchiveBytes / (1024 * 1024)} MB limit.");
                 var total = response.Content.Headers.ContentLength ?? release.AssetSize;
                 await using var source = await response.Content.ReadAsStreamAsync(ct);
                 await using var target = File.Create(archivePath);
-                var buffer = new byte[81920];
-                long received = 0;
-                while (true)
-                {
-                    var read = await source.ReadAsync(buffer.AsMemory(), ct);
-                    if (read == 0)
-                        break;
-                    await target.WriteAsync(buffer.AsMemory(0, read), ct);
-                    received += read;
-                    progress?.Report((received, total));
-                }
+                await AtomicFile.CopyAsync(source, target, MaxArchiveBytes, total, progress, ct);
             }
 
             if (release.AssetSize > 0)
@@ -389,14 +381,11 @@ public static class AppUpdateService
     private static async Task<bool> VerifyArchiveAsync(AppUpdateRelease release, string archivePath,
         CancellationToken ct)
     {
-        var actual = await ComputeSha256Async(archivePath, ct);
+        var actual = await AtomicFile.ComputeSha256Async(archivePath, ct);
 
         if (release.AssetDigest is { Length: > 0 } digest)
         {
-            var expected = digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
-                ? digest["sha256:".Length..]
-                : digest;
-            if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            if (AtomicFile.MatchesSha256(actual, digest))
                 return true;
             Diag.Log("AppUpdateService: digest mismatch");
             return false;
@@ -408,7 +397,7 @@ public static class AppUpdateService
             if (sums is { Count: > 0 })
             {
                 if (sums.TryGetValue(assetName, out var expected) &&
-                    string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                    AtomicFile.MatchesSha256(actual, expected))
                     return true;
                 Diag.Log($"AppUpdateService: SHA-256 for '{assetName}' missing or mismatched");
                 return false;
@@ -483,14 +472,6 @@ public static class AppUpdateService
         }
 
         return staged is { Length: > 0 } && new FileInfo(staged).Length > 0 ? staged : null;
-    }
-
-    private static async Task<string> ComputeSha256Async(string path, CancellationToken ct)
-    {
-        await using var stream = File.OpenRead(path);
-        using var sha = SHA256.Create();
-        var hash = await sha.ComputeHashAsync(stream, ct);
-        return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
     private static AppUpdateResult Fail(string stagingDir, string message)

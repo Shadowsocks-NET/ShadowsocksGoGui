@@ -2,6 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -11,6 +13,29 @@ namespace ShadowsocksGoGui.Models;
 /// <summary>Marks a JSON member that shadowsocks-go always marshals (no <c>omitzero</c>).</summary>
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class CfgRequiredAttribute : Attribute;
+
+/// <summary>
+/// Deserializes shadowsocks-go <c>jsoncfg.IntOrString</c> fields (which may be encoded as either
+/// a JSON string or a JSON integer) into string model properties.
+/// </summary>
+internal sealed class IntOrStringJsonConverter : JsonConverter<string>
+{
+    public override string Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        return reader.TokenType switch
+        {
+            JsonTokenType.String => reader.GetString() ?? "",
+            JsonTokenType.Number => reader.TryGetInt64(out var i)
+                ? i.ToString(CultureInfo.InvariantCulture)
+                : Encoding.UTF8.GetString(reader.ValueSpan),
+            JsonTokenType.Null => "",
+            _ => throw new JsonException($"Expected string or integer, got {reader.TokenType}."),
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value);
+}
 
 /// <summary>Base class for every object that maps to a shadowsocks-go JSON object.</summary>
 public abstract class CfgObject : ObservableObject
@@ -444,9 +469,11 @@ public sealed class UnixListenerConfig : ListenerConfigBase
     private int _initialPayloadWaitBufferSize;
 
     [JsonPropertyName("owner")]
+    [JsonConverter(typeof(IntOrStringJsonConverter))]
     public string Owner { get => _owner; set => SetProperty(ref _owner, value ?? ""); }
 
     [JsonPropertyName("group")]
+    [JsonConverter(typeof(IntOrStringJsonConverter))]
     public string Group { get => _group; set => SetProperty(ref _group, value ?? ""); }
 
     [JsonPropertyName("mode")]
