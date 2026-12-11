@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Styling;
 using ShadowsocksGoGui.Localization;
@@ -180,6 +181,14 @@ public static class AppHost
         if (activate || CurrentProfileName is null)
             SelectProfile(created, force: true);
         return created;
+    }
+
+    public static async Task<bool> DeleteProfileAsync(string name)
+    {
+        var wasCurrent = name == CurrentProfileName;
+        if (wasCurrent && Core.IsRunning)
+            await Core.StopAsync();
+        return DeleteProfile(name);
     }
 
     public static bool DeleteProfile(string name)
