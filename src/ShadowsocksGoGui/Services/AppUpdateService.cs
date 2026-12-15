@@ -5,6 +5,7 @@ using System.Formats.Tar;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -36,6 +37,14 @@ public sealed class AppUpdateResult
     public bool Ok { get; init; }
     public string Message { get; init; } = "";
     public string StagedExePath { get; init; } = "";
+}
+
+/// <summary>Update failure whose message is short enough to show directly in the UI.</summary>
+public sealed class AppUpdateException : Exception
+{
+    public AppUpdateException(string message, Exception? inner = null) : base(message, inner)
+    {
+    }
 }
 
 /// <summary>
@@ -167,62 +176,152 @@ public static class AppUpdateService
         return true;
     }
 
-    public static async Task<AppUpdateRelease?> CheckLatestReleaseAsync(CancellationToken ct = default)
+    public static async Task<AppUpdateRelease> CheckLatestReleaseAsync(CancellationToken ct = default)
     {
+        const string apiUrl = $"https://api.github.com/repos/{Repo}/releases/latest";
+        Exception apiError;
         try
         {
-            using var http = CreateHttpClient(TimeSpan.FromSeconds(20));
-            var json = await http.GetStringAsync($"https://api.github.com/repos/{Repo}/releases/latest", ct);
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            var release = new AppUpdateRelease
-            {
-                TagName = root.GetProperty("tag_name").GetString() ?? "",
-                HtmlUrl = root.GetProperty("html_url").GetString() ?? "",
-                PublishedAt = root.TryGetProperty("published_at", out var p) ? p.GetString() ?? "" : "",
-            };
-
-            var assets = new List<(string Name, string Url, string? Digest, long Size)>();
-            if (root.TryGetProperty("assets", out var arr))
-            {
-                foreach (var a in arr.EnumerateArray())
-                {
-                    var name = a.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                    var url = a.TryGetProperty("browser_download_url", out var u) ? u.GetString() ?? "" : "";
-                    var digest = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String
-                        ? d.GetString()
-                        : null;
-                    var size = a.TryGetProperty("size", out var s) && s.TryGetInt64(out var value) ? value : 0;
-                    assets.Add((name, url, digest, size));
-                }
-            }
-
-            var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
-            var suffix = $"-windows-{arch}.tar.zst";
-            var match = assets.FirstOrDefault(a => a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
-            if (match.Name.Length == 0)
-            {
-                match = assets.FirstOrDefault(a => a.Name.Contains("-windows-", StringComparison.OrdinalIgnoreCase) &&
-                                                    a.Name.EndsWith(".tar.zst", StringComparison.OrdinalIgnoreCase));
-            }
-            if (match.Name.Length > 0)
-            {
-                release.AssetName = match.Name;
-                release.AssetUrl = match.Url;
-                release.AssetDigest = match.Digest;
-                release.AssetSize = match.Size;
-            }
-
-            var latest = ParseVersion(release.TagName);
-            release.HasUpdate = latest is not null && Normalize(latest) > Normalize(CurrentVersion);
-            return release;
+            var json = await GetStringWithFallbackAsync(apiUrl, TimeSpan.FromSeconds(20), ct);
+            return ParseReleaseJson(json);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             Diag.Exception("AppUpdateService.CheckLatestRelease", ex);
-            return null;
+            apiError = ex;
         }
+
+        // api.github.com is blocked or rate-limited on some networks while github.com
+        // (where the release assets live) still works. The releases/latest redirect exposes
+        // the tag, and asset names follow a fixed pattern, so build the release from it.
+        try
+        {
+            return await CheckLatestReleaseFromWebAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception webError)
+        {
+            Diag.Exception("AppUpdateService.CheckLatestReleaseWeb", webError);
+            throw new AppUpdateException(
+                $"API: {RootMessage(apiError)} | github.com: {RootMessage(webError)}",
+                new AggregateException(apiError, webError));
+        }
+    }
+
+    private static string RootMessage(Exception ex)
+    {
+        var root = ex.GetBaseException();
+        var message = root.Message;
+        return string.IsNullOrWhiteSpace(message) ? root.GetType().Name : message;
+    }
+
+    private static AppUpdateRelease ParseReleaseJson(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var release = new AppUpdateRelease
+        {
+            TagName = root.GetProperty("tag_name").GetString() ?? "",
+            HtmlUrl = root.GetProperty("html_url").GetString() ?? "",
+            PublishedAt = root.TryGetProperty("published_at", out var p) ? p.GetString() ?? "" : "",
+        };
+
+        var assets = new List<(string Name, string Url, string? Digest, long Size)>();
+        if (root.TryGetProperty("assets", out var arr))
+        {
+            foreach (var a in arr.EnumerateArray())
+            {
+                var name = a.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                var url = a.TryGetProperty("browser_download_url", out var u) ? u.GetString() ?? "" : "";
+                var digest = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String
+                    ? d.GetString()
+                    : null;
+                var size = a.TryGetProperty("size", out var s) && s.TryGetInt64(out var value) ? value : 0;
+                assets.Add((name, url, digest, size));
+            }
+        }
+
+        SelectWindowsAsset(release, assets);
+        SetHasUpdate(release);
+        return release;
+    }
+
+    private static void SelectWindowsAsset(
+        AppUpdateRelease release, List<(string Name, string Url, string? Digest, long Size)> assets)
+    {
+        var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+        var suffix = $"-windows-{arch}.tar.zst";
+        var match = assets.FirstOrDefault(a => a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(match.Name))
+        {
+            match = assets.FirstOrDefault(a => a.Name.Contains("-windows-", StringComparison.OrdinalIgnoreCase) &&
+                                                a.Name.EndsWith(".tar.zst", StringComparison.OrdinalIgnoreCase));
+        }
+        if (string.IsNullOrEmpty(match.Name))
+            return;
+
+        release.AssetName = match.Name;
+        release.AssetUrl = match.Url;
+        release.AssetDigest = match.Digest;
+        release.AssetSize = match.Size;
+    }
+
+    private static void SetHasUpdate(AppUpdateRelease release)
+    {
+        var latest = ParseVersion(release.TagName);
+        release.HasUpdate = latest is not null && Normalize(latest) > Normalize(CurrentVersion);
+    }
+
+    private static async Task<AppUpdateRelease> CheckLatestReleaseFromWebAsync(CancellationToken ct)
+    {
+        var url = $"https://github.com/{Repo}/releases/latest";
+        using var tracked = await SendWithFallbackAsync(url, HttpCompletionOption.ResponseContentRead,
+            TimeSpan.FromSeconds(20), ct);
+        var response = tracked.Response;
+        response.EnsureSuccessStatusCode();
+
+        // Redirects were followed: .../releases/tag/v1.5.1
+        var tag = ParseTagFromReleasePageUrl(response.RequestMessage?.RequestUri?.ToString());
+        if (tag is null)
+            throw new HttpRequestException("Could not read the latest release tag from GitHub.");
+
+        var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+        var assetName = $"ShadowsocksGoGui-{tag}-windows-{arch}.tar.zst";
+        var release = new AppUpdateRelease
+        {
+            TagName = tag,
+            HtmlUrl = $"https://github.com/{Repo}/releases/tag/{Uri.EscapeDataString(tag)}",
+            AssetName = assetName,
+            // Asset names are deterministic (release workflow); null digest makes the
+            // installer verify against the release's SHA256SUMS.txt instead.
+            AssetUrl = $"https://github.com/{Repo}/releases/download/{Uri.EscapeDataString(tag)}/{assetName}",
+        };
+        SetHasUpdate(release);
+        return release;
+    }
+
+    /// <summary>Extracts "v1.5.1" from "https://github.com/.../releases/tag/v1.5.1".</summary>
+    public static string? ParseTagFromReleasePageUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return null;
+
+        const string marker = "/releases/tag/";
+        var path = uri.AbsolutePath;
+        var index = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (index < 0)
+            return null;
+
+        var tag = Uri.UnescapeDataString(path[(index + marker.Length)..]).Trim('/');
+        return tag.Length > 0 && !tag.Contains('/') ? tag : null;
     }
 
     /// <summary>Downloads, verifies and extracts the portable exe into a staging folder.</summary>
@@ -240,9 +339,10 @@ public static class AppUpdateService
 
         try
         {
-            using (var http = CreateHttpClient(TimeSpan.FromMinutes(10)))
+            using (var tracked = await SendWithFallbackAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead,
+                       TimeSpan.FromMinutes(10), ct))
             {
-                using var response = await http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+                var response = tracked.Response;
                 response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength is > MaxArchiveBytes)
                     return Fail(stagingDir, $"Archive exceeds the {MaxArchiveBytes / (1024 * 1024)} MB limit.");
@@ -374,14 +474,84 @@ public static class AppUpdateService
         }
     }
 
-    private static HttpClient CreateHttpClient(TimeSpan timeout)
+    private static HttpClient CreateHttpClient(TimeSpan timeout, Uri? proxy)
     {
         // Explicit proxy before the first request; see CoreWebProxy for why the ambient
-        // system proxy cannot be relied on.
-        var http = new HttpClient(new HttpClientHandler { Proxy = CoreWebProxy.Instance }) { Timeout = timeout };
+        // system proxy cannot be relied on. A null proxy forces a direct connection.
+        var handler = proxy is null
+            ? new HttpClientHandler { UseProxy = false }
+            : new HttpClientHandler { Proxy = new WebProxy(proxy), UseProxy = true };
+        var http = new HttpClient(handler) { Timeout = timeout };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/" + CurrentVersionText);
         http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return http;
+    }
+
+    /// <summary>
+    /// Response plus the HttpClient that produced it, so a streamed body keeps its
+    /// connection pool alive until the caller disposes the pair.
+    /// </summary>
+    private sealed class TrackedResponse : IDisposable
+    {
+        private readonly HttpClient _client;
+        public HttpResponseMessage Response { get; }
+
+        public TrackedResponse(HttpClient client, HttpResponseMessage response)
+        {
+            _client = client;
+            Response = response;
+        }
+
+        public void Dispose()
+        {
+            Response.Dispose();
+            _client.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Sends a GET trying every route in order: the core's local HTTP listener, the
+    /// Windows system proxy, then a direct connection. Only transport failures fall
+    /// through to the next route; any HTTP response (even an error status) is returned.
+    /// </summary>
+    private static async Task<TrackedResponse> SendWithFallbackAsync(
+        string url, HttpCompletionOption completion, TimeSpan timeout, CancellationToken ct)
+    {
+        var destination = new Uri(url);
+        var failures = new List<string>();
+        Exception? lastError = null;
+        foreach (var route in CoreWebProxy.GetRoutes(destination))
+        {
+            var http = CreateHttpClient(timeout, route.ProxyUri);
+            try
+            {
+                var response = await http.GetAsync(destination, completion, ct);
+                return new TrackedResponse(http, response);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                http.Dispose();
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // A timeout surfaces as TaskCanceledException while the caller's token is live.
+                Diag.Exception($"AppUpdateService.GET via {route.Name}", ex);
+                http.Dispose();
+                lastError = ex;
+                var reason = ex is TaskCanceledException ? "timed out" : RootMessage(ex);
+                failures.Add($"{route.Name}: {reason}");
+            }
+        }
+
+        throw new AppUpdateException(string.Join("; ", failures), lastError);
+    }
+
+    private static async Task<string> GetStringWithFallbackAsync(string url, TimeSpan timeout, CancellationToken ct)
+    {
+        using var tracked = await SendWithFallbackAsync(url, HttpCompletionOption.ResponseContentRead, timeout, ct);
+        tracked.Response.EnsureSuccessStatusCode();
+        return await tracked.Response.Content.ReadAsStringAsync(ct);
     }
 
     /// <summary>
@@ -423,8 +593,7 @@ public static class AppUpdateService
         var url = $"https://github.com/{Repo}/releases/download/{Uri.EscapeDataString(tag)}/SHA256SUMS.txt";
         try
         {
-            using var http = CreateHttpClient(TimeSpan.FromSeconds(20));
-            var text = await http.GetStringAsync(url, ct);
+            var text = await GetStringWithFallbackAsync(url, TimeSpan.FromSeconds(20), ct);
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var line in text.Split('\n'))
             {

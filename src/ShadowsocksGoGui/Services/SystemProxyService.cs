@@ -77,6 +77,151 @@ public static class SystemProxyService
         return Uri.TryCreate("http://" + listener.Address, UriKind.Absolute, out var uri) ? uri : null;
     }
 
+    /// <summary>
+    /// The Windows per-user system proxy currently in effect (for example a corporate proxy
+    /// or another local proxy client the user started), or null when no proxy applies.
+    /// Used as a fallback when the core has no usable HTTP listener: v1.5.0 sent GUI
+    /// requests direct in that case, which broke updates on networks where GitHub is only
+    /// reachable through the system proxy.
+    /// </summary>
+    public static Uri? ResolveSystemProxyUri(Uri destination)
+    {
+        if (!IsSupported)
+        {
+            // Linux/macOS: honour HTTP_PROXY / HTTPS_PROXY like HttpClient's default proxy does.
+            try
+            {
+                var proxy = System.Net.Http.HttpClient.DefaultProxy.GetProxy(destination);
+                return proxy is not null && proxy != destination ? proxy : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKeyPath, false);
+            if (key is null)
+                return null;
+            var enabled = key.GetValue("ProxyEnable") is int proxyEnable && proxyEnable != 0;
+            var server = key.GetValue("ProxyServer") as string;
+            var bypass = key.GetValue("ProxyOverride") as string;
+            return SelectProxy(enabled, server, bypass, destination);
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("SystemProxy.ResolveSystemProxyUri", ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Applies WinINET's per-user proxy rules: ProxyEnable gates ProxyServer, ProxyServer is
+    /// either a single "host:port" for every protocol or a per-protocol list
+    /// ("http=host:port;https=host:port;..."), and ProxyOverride lists ";"-separated hosts,
+    /// wildcards or "&lt;local&gt;" that bypass the proxy.
+    /// </summary>
+    public static Uri? SelectProxy(bool enabled, string? proxyServer, string? proxyOverride, Uri destination)
+    {
+        if (!enabled || string.IsNullOrWhiteSpace(proxyServer) || destination is null)
+            return null;
+        if (IsProxyOverridden(proxyOverride, destination.Host))
+            return null;
+
+        var scheme = destination.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            ? "https"
+            : "http";
+        var entry = PickProxyServer(proxyServer, scheme);
+        if (entry is null)
+            return null;
+
+        var text = entry.Contains("://", StringComparison.Ordinal) ? entry : "http://" + entry;
+        return Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri : null;
+    }
+
+    private static string? PickProxyServer(string proxyServer, string scheme)
+    {
+        var trimmed = proxyServer.Trim();
+        if (!trimmed.Contains('='))
+            return trimmed.Length > 0 ? trimmed : null;
+
+        foreach (var part in trimmed.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var equals = part.IndexOf('=');
+            if (equals <= 0)
+                continue;
+            var protocol = part[..equals].Trim();
+            var value = part[(equals + 1)..].Trim();
+            if (value.Length == 0)
+                continue;
+            if (string.Equals(protocol, scheme, StringComparison.OrdinalIgnoreCase))
+                return value;
+        }
+        // WinINET treats a missing per-protocol entry as "direct", not as http=.
+        return null;
+    }
+
+    private static bool IsProxyOverridden(string? proxyOverride, string host)
+    {
+        if (host.Length == 0)
+            return true;
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            (System.Net.IPAddress.TryParse(host, out var address) && System.Net.IPAddress.IsLoopback(address)))
+            return true;
+        if (string.IsNullOrWhiteSpace(proxyOverride))
+            return false;
+
+        foreach (var raw in proxyOverride.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (raw.Equals("<local>", StringComparison.OrdinalIgnoreCase))
+            {
+                // WinINET: plain host names (no dot) are local; *.lan style entries are explicit.
+                if (!host.Contains('.'))
+                    return true;
+                continue;
+            }
+            if (WildcardMatch(raw, host))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool WildcardMatch(string pattern, string value)
+    {
+        var p = 0;
+        var v = 0;
+        var star = -1;
+        var mark = 0;
+        while (v < value.Length)
+        {
+            if (p < pattern.Length && (pattern[p] == '?' ||
+                char.ToLowerInvariant(pattern[p]) == char.ToLowerInvariant(value[v])))
+            {
+                p++;
+                v++;
+            }
+            else if (p < pattern.Length && pattern[p] == '*')
+            {
+                star = p++;
+                mark = v;
+            }
+            else if (star >= 0)
+            {
+                p = star + 1;
+                v = ++mark;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        while (p < pattern.Length && pattern[p] == '*')
+            p++;
+        return p == pattern.Length;
+    }
+
     /// <summary>Enables the system proxy for the endpoint, keeping the first snapshot for restoration.</summary>
     public static void Enable(ProxyEndpoint? endpoint)
     {

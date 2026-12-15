@@ -6,6 +6,14 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.5.2
+
+- Fixed "Check for updates" failing with `GitHub API request failed` since v1.5.0: when the core is stopped (or the profile has no usable HTTP listener), GUI requests now fall back to the Windows system proxy instead of ignoring it and connecting directly. Updates work again on networks where GitHub is reachable only through a system proxy (corporate/LAN proxy or another local proxy client).
+- Update checks and downloads try each route in turn and fall back automatically: core HTTP listener → system proxy → direct. A transport failure moves on to the next route and is written to `logs/gui.log`.
+- When `api.github.com` is blocked or rate-limited, the latest tag is read from the `github.com/.../releases/latest` redirect, the Windows asset URL is built from the deterministic asset name, and the download is verified against the release's `SHA256SUMS.txt`.
+- A failed check now shows the real reason (timeout, DNS failure, HTTP status, or a per-route failure summary) instead of a blanket `GitHub API request failed`.
+- Fixed a null-reference when parsing a release whose assets have not been uploaded yet.
+
 ## What's new in v1.5.1
 
 - Fixed the GUI reporting its own version as `0.0.0` in Settings → GUI update. The version regex was declared after `CurrentVersion`, so it was still null during static initialization and the failed read fell back to `0.0.0`. Every build since v1.4.2 was affected.
@@ -59,10 +67,10 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained single-file build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.5.1-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
+`ShadowsocksGoGui-v1.5.2-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
-v1.5.1 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
+v1.5.2 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
 
 - Windows / Linux / macOS: `.tar.zst`
 - Checksums: `SHA256SUMS.txt`

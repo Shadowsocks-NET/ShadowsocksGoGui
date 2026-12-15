@@ -9,6 +9,14 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.5.2 更新
+
+- 修复 v1.5.0 起「检查更新」报 `GitHub API request failed` 的问题：核心未运行（或当前配置没有可用 HTTP 监听）时，GUI 的联网请求现在会回退到 Windows 系统代理，再不行才直连；不再像 v1.5.0 那样忽略系统代理直接连 GitHub。浏览器能打开 GitHub 而 GUI 更新失败的网络（公司代理、局域网代理或其他本地代理客户端）由此恢复。
+- 更新检查与下载按路线依次尝试并自动回退：核心 HTTP 监听 → 系统代理 → 直连；某一跳连接失败即换下一跳，失败原因写入 `logs/gui.log`。
+- `api.github.com` 不可用（被阻断或触发限流）时，改为从 `github.com/.../releases/latest` 的跳转地址读取最新 tag，按固定命名拼出 Windows 资产地址，并用发布的 `SHA256SUMS.txt` 校验后安装。
+- 「检查更新」失败时不再只显示笼统的 `GitHub API request failed`，改为显示真实原因（超时、无法解析主机、HTTP 状态码，以及各代理路线的失败摘要）。
+- 修复最新发布尚未上传资产时解析 JSON 空引用导致的误报失败。
+
 ## v1.5.1 更新
 
 - 修复「设置 → GUI 更新」里的当前版本一直显示 `0.0.0`：版本号正则原先声明在 `CurrentVersion` 之后，静态初始化时还没赋值，读取失败后回退成了 `0.0.0`。v1.4.2 以来的版本都受影响。
@@ -62,10 +70,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.5.1-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.5.2-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.5.1 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.5.2 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`

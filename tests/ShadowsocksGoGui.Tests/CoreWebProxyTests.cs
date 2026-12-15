@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using ShadowsocksGoGui.Services;
 using Xunit;
 
@@ -6,14 +7,37 @@ namespace ShadowsocksGoGui.Tests;
 
 public class CoreWebProxyTests
 {
-    [Fact]
-    public void NoResolver_MeansDirectConnection()
+    private static void WithResolvers(Func<Uri?>? core, Func<Uri, Uri?>? system, Action test)
     {
-        CoreWebProxy.Resolver = null;
-        var destination = new Uri("https://example.com/sub");
+        var originalCore = CoreWebProxy.Resolver;
+        var originalSystem = CoreWebProxy.SystemProxyResolver;
+        CoreWebProxy.Resolver = core;
+        CoreWebProxy.SystemProxyResolver = system;
+        try
+        {
+            test();
+        }
+        finally
+        {
+            CoreWebProxy.Resolver = originalCore;
+            CoreWebProxy.SystemProxyResolver = originalSystem;
+        }
+    }
 
-        Assert.True(CoreWebProxy.Instance.IsBypassed(destination));
-        Assert.Equal(destination, CoreWebProxy.Instance.GetProxy(destination));
+    [Fact]
+    public void NoProxyConfigured_MeansDirectConnection()
+    {
+        WithResolvers(null, _ => null, () =>
+        {
+            var destination = new Uri("https://example.com/sub");
+
+            Assert.True(CoreWebProxy.Instance.IsBypassed(destination));
+            Assert.Equal(destination, CoreWebProxy.Instance.GetProxy(destination));
+            var routes = CoreWebProxy.GetRoutes(destination);
+            var only = Assert.Single(routes);
+            Assert.Equal("direct", only.Name);
+            Assert.Null(only.ProxyUri);
+        });
     }
 
     [Fact]
@@ -22,8 +46,7 @@ public class CoreWebProxyTests
         var first = new Uri("http://127.0.0.1:8080");
         var second = new Uri("http://127.0.0.1:9090");
         Uri? current = first;
-        CoreWebProxy.Resolver = () => current;
-        try
+        WithResolvers(() => current, _ => null, () =>
         {
             var destination = new Uri("https://example.com/sub");
             Assert.False(CoreWebProxy.Instance.IsBypassed(destination));
@@ -33,14 +56,58 @@ public class CoreWebProxyTests
             current = second;
             Assert.Equal(second, CoreWebProxy.Instance.GetProxy(destination));
 
-            // Core stopped: fall back to direct instead of a dead proxy.
+            // Core stopped, no system proxy: fall back to direct instead of a dead proxy.
             current = null;
             Assert.True(CoreWebProxy.Instance.IsBypassed(destination));
             Assert.Equal(destination, CoreWebProxy.Instance.GetProxy(destination));
-        }
-        finally
+        });
+    }
+
+    [Fact]
+    public void WithoutCoreListener_FallsBackToTheSystemProxy()
+    {
+        // Regression: v1.5.0 ignored the Windows system proxy whenever the core was not
+        // running, so update checks went direct and failed where GitHub needs a proxy.
+        var system = new Uri("http://192.168.10.150:8080");
+        WithResolvers(null, _ => system, () =>
         {
-            CoreWebProxy.Resolver = null;
-        }
+            var destination = new Uri("https://api.github.com/repos/x/y/releases/latest");
+
+            Assert.False(CoreWebProxy.Instance.IsBypassed(destination));
+            Assert.Equal(system, CoreWebProxy.Instance.GetProxy(destination));
+            var routes = CoreWebProxy.GetRoutes(destination);
+            Assert.Equal(new[] { "system", "direct" }, routes.Select(r => r.Name).ToArray());
+            Assert.Equal(system, routes[0].ProxyUri);
+        });
+    }
+
+    [Fact]
+    public void CoreListener_WinsOverSystemProxy_AndRoutesFallBackInOrder()
+    {
+        var core = new Uri("http://127.0.0.1:10808");
+        var system = new Uri("http://192.168.10.150:8080");
+        WithResolvers(() => core, _ => system, () =>
+        {
+            var destination = new Uri("https://api.github.com/");
+
+            Assert.Equal(core, CoreWebProxy.Instance.GetProxy(destination));
+            var routes = CoreWebProxy.GetRoutes(destination);
+            Assert.Equal(new[] { "core", "system", "direct" }, routes.Select(r => r.Name).ToArray());
+            Assert.Equal(core, routes[0].ProxyUri);
+            Assert.Equal(system, routes[1].ProxyUri);
+            Assert.Null(routes[2].ProxyUri);
+        });
+    }
+
+    [Fact]
+    public void Routes_SkipSystemProxyThatEqualsTheCoreProxy()
+    {
+        var shared = new Uri("http://127.0.0.1:10808");
+        WithResolvers(() => shared, _ => shared, () =>
+        {
+            var routes = CoreWebProxy.GetRoutes(new Uri("https://api.github.com/"));
+
+            Assert.Equal(new[] { "core", "direct" }, routes.Select(r => r.Name).ToArray());
+        });
     }
 }

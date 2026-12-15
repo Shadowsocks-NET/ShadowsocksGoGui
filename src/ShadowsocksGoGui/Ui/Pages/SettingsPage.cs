@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -711,11 +712,6 @@ public sealed class SettingsPage : UserControl, IDisposable
             if (_disposed)
                 return;
             _appRelease = release;
-            if (release is null)
-            {
-                SetAppUpdateText(Loc.F("settings.appUpdateFailed", "GitHub API request failed"), "#DC2626");
-                return;
-            }
 
             if (release.HasUpdate)
             {
@@ -736,7 +732,14 @@ public sealed class SettingsPage : UserControl, IDisposable
         {
             Diag.Exception("SettingsPage.CheckAppUpdate", ex);
             if (!_disposed)
-                SetAppUpdateText(Loc.F("settings.appUpdateFailed", ex.Message), "#DC2626");
+            {
+                // Show the real reason (unreachable host, timeout, HTTP status, rate limit)
+                // instead of a blanket "GitHub API request failed".
+                var reason = ex is AppUpdateException || ex is HttpRequestException { StatusCode: not null }
+                    ? ex.Message
+                    : ex.GetBaseException().Message;
+                SetAppUpdateText(Loc.F("settings.appUpdateFailed", reason), "#DC2626");
+            }
         }
         finally
         {
