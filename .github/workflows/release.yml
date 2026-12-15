@@ -31,7 +31,7 @@ jobs:
           - os: ubuntu-latest
             rid: linux-arm64
             exe: ShadowsocksGoGui
-          - os: macos-latest
+          - os: ubuntu-latest
             rid: osx-x64
             exe: ShadowsocksGoGui
           - os: macos-latest
