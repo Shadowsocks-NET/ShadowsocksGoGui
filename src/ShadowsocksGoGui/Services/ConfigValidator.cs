@@ -362,6 +362,13 @@ public static class ConfigValidator
                 Err("v.listenerNetwork", $"api.listeners[{i}]", "API", l.Network);
             if (string.IsNullOrWhiteSpace(l.Address))
                 Err("v.listenerAddressEmpty", $"api.listeners[{i}]", "API");
+            else if (!IsLoopbackListener(l.Address))
+            {
+                if (string.IsNullOrWhiteSpace(cfg.Api.SecretPath))
+                    Err("v.apiRemoteNoSecret", $"api.listeners[{i}]", l.Address);
+                if (!l.EnableTls)
+                    Warn("v.apiRemoteNoTls", $"api.listeners[{i}]", l.Address);
+            }
             if (l.EnableTls)
             {
                 if (string.IsNullOrWhiteSpace(l.CertList))
@@ -400,6 +407,30 @@ public static class ConfigValidator
         }
 
         return issues;
+    }
+
+    private static bool IsLoopbackListener(string address)
+    {
+        var host = address.Trim();
+        if (host.StartsWith('['))
+        {
+            var end = host.IndexOf(']');
+            if (end < 0)
+                return false;
+            host = host[1..end];
+        }
+        else
+        {
+            var colon = host.LastIndexOf(':');
+            if (colon >= 0)
+                host = host[..colon];
+        }
+
+        if (host.Length == 0)
+            return false; // ":8081" binds every interface
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip);
     }
 
     private static void CheckListener(string network, string[] allowed, string address, string path, string label,

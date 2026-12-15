@@ -209,15 +209,20 @@ public static class RuleSetService
     {
         if (string.IsNullOrWhiteSpace(info.SourceUrl))
             return (false, "No source URL.");
+        if (!SafeHttp.TryParseHttps(info.SourceUrl, out _, out _))
+        {
+            info.LastError = Loc.T("rules.httpsOnly");
+            Save();
+            return (false, info.LastError);
+        }
         try
         {
-            progress?.Report("Downloading " + info.SourceUrl);
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/1.0");
+            progress?.Report(Loc.F("rules.downloadingHost", SafeHttp.DescribeHost(info.SourceUrl)));
 
             // Stream with a hard limit. GetStringAsync buffered the whole body first, so checking
             // the length afterwards protected nothing.
-            using var response = await http.GetAsync(info.SourceUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await SafeHttp.SendAsync(
+                info.SourceUrl, HttpCompletionOption.ResponseHeadersRead, ct);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is > MaxRuleSetBytes)
                 return (false, "Rule set is larger than 64 MB.");
@@ -237,8 +242,8 @@ public static class RuleSetService
 
             var format = info.Format;
             var normalized = info.Kind == "domain"
-                ? NormalizeDomain(text, format, info.Name, info.SourceUrl)
-                : NormalizePrefix(text, info.Name, info.SourceUrl);
+                ? NormalizeDomain(text, format, info.Name, PrivacyText.SourceLabel(info.SourceUrl))
+                : NormalizePrefix(text, info.Name, PrivacyText.SourceLabel(info.SourceUrl));
 
             Directory.CreateDirectory(info.Kind == "domain" ? AppPaths.DomainRulesDir : AppPaths.PrefixRulesDir);
             AtomicFile.WriteAllText(info.Path, normalized.Text);
@@ -274,8 +279,8 @@ public static class RuleSetService
                 Path = PathFor(kind, unique),
             };
             var normalized = kind == "domain"
-                ? NormalizeDomain(text, format, unique, sourceFile)
-                : NormalizePrefix(text, unique, sourceFile);
+                ? NormalizeDomain(text, format, unique, Path.GetFileName(sourceFile))
+                : NormalizePrefix(text, unique, Path.GetFileName(sourceFile));
             AtomicFile.WriteAllText(info.Path, normalized.Text);
             info.Count = normalized.Count;
             info.LastUpdated = DateTime.Now;

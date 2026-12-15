@@ -10,16 +10,16 @@ namespace ShadowsocksGoGui.Services;
 public sealed class AppSettings : ObservableObject
 {
     private string _corePath = "";
-    private bool _autoCheckCoreUpdates = true;
+    private bool _autoCheckCoreUpdates;
     private bool _autoDownloadCoreUpdates;
     private string _language = "";
     private string _theme = "system";
-    private string _logLevel = "info";
+    private string _logLevel = "warn";
     private int _statsRefreshSeconds = 5;
     private bool _showInlineHelp = true;
     private string _lastProfile = "";
     private bool _confirmDestructiveActions = true;
-    private bool _checkSubscriptionUpdatesOnStartup = true;
+    private bool _checkSubscriptionUpdatesOnStartup;
     private bool _enableTrayIcon = OperatingSystem.IsWindows();
     private bool _closeToTray = OperatingSystem.IsWindows();
     private bool _startMinimized;
@@ -34,7 +34,7 @@ public sealed class AppSettings : ObservableObject
     public bool AutoDownloadCoreUpdates { get => _autoDownloadCoreUpdates; set { if (SetProperty(ref _autoDownloadCoreUpdates, value)) AppSettingsStore.RequestSave(); } }
     public string Language { get => _language; set { if (SetProperty(ref _language, value ?? "")) AppSettingsStore.RequestSave(); } }
     public string Theme { get => _theme; set { if (SetProperty(ref _theme, value ?? "system")) AppSettingsStore.RequestSave(); } }
-    public string LogLevel { get => _logLevel; set { if (SetProperty(ref _logLevel, value ?? "info")) AppSettingsStore.RequestSave(); } }
+    public string LogLevel { get => _logLevel; set { if (SetProperty(ref _logLevel, value ?? "warn")) AppSettingsStore.RequestSave(); } }
     public int StatsRefreshSeconds { get => _statsRefreshSeconds; set { if (SetProperty(ref _statsRefreshSeconds, Math.Clamp(value, 1, 300))) AppSettingsStore.RequestSave(); } }
     public bool ShowInlineHelp { get => _showInlineHelp; set { if (SetProperty(ref _showInlineHelp, value)) AppSettingsStore.RequestSave(); } }
     public string LastProfile { get => _lastProfile; set { if (SetProperty(ref _lastProfile, value ?? "")) AppSettingsStore.RequestSave(); } }

@@ -117,7 +117,9 @@ public sealed class RuleSetsPage : UserControl, IDisposable
 
         if (info.SourceUrl.Length > 0)
         {
-            var src = UiKit.Text(info.SourceUrl, "caption", wrap: true);
+            var src = UiKit.Text(
+                Loc.T("ui.sourceUrl") + ": " + PrivacyText.SourceLabel(info.SourceUrl),
+                "caption", wrap: true);
             meta.Children.Add(src);
         }
         if (info.LastError.Length > 0)

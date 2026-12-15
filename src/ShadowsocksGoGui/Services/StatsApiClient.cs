@@ -53,6 +53,8 @@ public static class StatsApiClient
     private static HttpClient CreateHttp()
     {
         var handler = new HttpClientHandler();
+        // Local API polling must never follow the system proxy.
+        handler.UseProxy = false;
         handler.ServerCertificateCustomValidationCallback = (request, _, _, errors) =>
         {
             if (errors == System.Net.Security.SslPolicyErrors.None)

@@ -199,7 +199,8 @@ public sealed class FormBuilder
             FieldKind.Duration => BuildDuration(model, property),
             FieldKind.Psk => BuildPsk(model, property),
             FieldKind.Base64 => BuildBase64(model, property, spec),
-            FieldKind.StringList or FieldKind.IntList or FieldKind.PrefixList or FieldKind.PortList => BuildList(model, property, spec),
+            FieldKind.Secret => BuildSecret(model, property),
+            FieldKind.StringList or FieldKind.IntList or FieldKind.PrefixList or FieldKind.PortList or FieldKind.SecretList => BuildList(model, property, spec),
             FieldKind.Object => BuildNested(model, property, spec, depth),
             FieldKind.ObjectList => BuildObjectList(model, property, spec, depth),
             FieldKind.CertPemList => BuildObjectList(model, property, spec, depth),
@@ -246,6 +247,52 @@ public sealed class FormBuilder
             updating = false;
         };
         return box;
+    }
+
+    private Control BuildSecret(CfgObject model, PropertyInfo property)
+    {
+        var box = new TextBox
+        {
+            Text = (string?)property.GetValue(model) ?? "",
+            Classes = { "field" },
+            PlaceholderText = "••••••",
+            PasswordChar = '●',
+            FontFamily = new FontFamily("Cascadia Mono, Consolas, monospace"),
+        };
+
+        var reveal = new Button { Content = Loc.T("ui.show"), Classes = { "ghost" } };
+        reveal.Click += (_, _) =>
+        {
+            var hidden = box.PasswordChar != '\0';
+            box.PasswordChar = hidden ? '\0' : '●';
+            reveal.Content = Loc.T(hidden ? "ui.hide" : "ui.show");
+        };
+
+        var updating = false;
+        box.TextChanged += (_, _) =>
+        {
+            if (!updating)
+                property.SetValue(model, box.Text ?? "");
+        };
+        model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != property.Name)
+                return;
+            var value = (string?)property.GetValue(model) ?? "";
+            if (box.Text == value)
+                return;
+            updating = true;
+            box.Text = value;
+            updating = false;
+        };
+
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(box, 0);
+        Grid.SetColumn(reveal, 1);
+        reveal.Margin = new Thickness(6, 0, 0, 0);
+        row.Children.Add(box);
+        row.Children.Add(reveal);
+        return row;
     }
 
     private Control BuildInteger(CfgObject model, PropertyInfo property, FieldSpec spec)
@@ -456,9 +503,17 @@ public sealed class FormBuilder
             Text = (string?)property.GetValue(model) ?? "",
             Classes = { "field" },
             PlaceholderText = "base64…",
+            PasswordChar = '●',
             FontFamily = new FontFamily("Cascadia Mono, Consolas, monospace"),
         };
         var gen = new Button { Content = Loc.T("ui.generate"), Classes = { "ghost" } };
+        var reveal = new Button { Content = Loc.T("ui.show"), Classes = { "ghost" } };
+        reveal.Click += (_, _) =>
+        {
+            var hidden = box.PasswordChar != '\0';
+            box.PasswordChar = hidden ? '\0' : '●';
+            reveal.Content = Loc.T(hidden ? "ui.hide" : "ui.show");
+        };
         gen.Click += (_, _) =>
         {
             var protocol = GetProtocol(model);
@@ -525,12 +580,15 @@ public sealed class FormBuilder
         };
         UpdateStatus();
 
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
         Grid.SetColumn(box, 0);
         Grid.SetColumn(gen, 1);
+        Grid.SetColumn(reveal, 2);
         gen.Margin = new Thickness(6, 0, 0, 0);
+        reveal.Margin = new Thickness(6, 0, 0, 0);
         row.Children.Add(box);
         row.Children.Add(gen);
+        row.Children.Add(reveal);
         return UiKit.Stack(4, row, status);
     }
 
@@ -729,7 +787,13 @@ public sealed class FormBuilder
         var host = new StackPanel { Spacing = 6 };
         var inputRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
 
-        var input = new TextBox { Classes = { "field" }, PlaceholderText = ListPlaceholder(spec), MinWidth = 160 };
+        var input = new TextBox
+        {
+            Classes = { "field" },
+            PlaceholderText = ListPlaceholder(spec),
+            MinWidth = 160,
+            PasswordChar = spec.Kind == FieldKind.SecretList ? '●' : '\0',
+        };
         var add = new Button { Content = Loc.T("ui.add"), Classes = { "ghost" } };
         ComboBox? picker = null;
 
@@ -756,7 +820,9 @@ public sealed class FormBuilder
             {
                 foreach (var item in list)
                 {
-                    var text = item?.ToString() ?? "";
+                    var text = spec.Kind == FieldKind.SecretList
+                        ? "••••••"
+                        : item?.ToString() ?? "";
                     var chip = UiKit.Chip(text, () =>
                     {
                         list.Remove(item);
@@ -855,6 +921,7 @@ public sealed class FormBuilder
             FieldKind.IntList => "1, 2, 3",
             FieldKind.PrefixList => "1.1.1.1/32",
             FieldKind.PortList => "443",
+            FieldKind.SecretList => "base64…",
             _ => "example.com",
         };
 

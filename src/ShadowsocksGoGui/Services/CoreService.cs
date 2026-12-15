@@ -284,7 +284,7 @@ public sealed class CoreService
         psi.ArgumentList.Add("-zapConf");
         psi.ArgumentList.Add("console-nocolor");
         psi.ArgumentList.Add("-logLevel");
-        psi.ArgumentList.Add(string.IsNullOrWhiteSpace(logLevel) ? "info" : logLevel);
+        psi.ArgumentList.Add(string.IsNullOrWhiteSpace(logLevel) ? "warn" : logLevel);
 
         return StartProcessAsync(psi, proxyEndpoint, TimeSpan.FromMilliseconds(900), ct);
     }
@@ -544,7 +544,9 @@ public sealed class CoreService
 
     private void AppendLog(string line)
     {
-        var stamped = $"{DateTime.Now:HH:mm:ss} {line}";
+        // Core info-level lines include targetAddress/username for every connection.
+        // Redact at ingest so the log box, clipboard and screenshots stay safe.
+        var stamped = $"{DateTime.Now:HH:mm:ss} {PrivacyText.RedactLogLine(line)}";
         lock (_gate)
         {
             _log.Add(stamped);

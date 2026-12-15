@@ -15,6 +15,8 @@ public enum FieldKind
     Duration,
     Psk,
     Base64,
+    Secret,
+    SecretList,
     StringList,
     IntList,
     PrefixList,
@@ -122,7 +124,7 @@ public static class Schema
                 Visible = o => o is ServerConfig s && Protocols.IsSs2022(s.Protocol),
                 Fields = new[]
                 {
-                    new FieldSpec { Prop = "psk", Kind = FieldKind.Psk },
+                    new FieldSpec { Prop = "psk", Kind = FieldKind.Secret },
                     F("UPskStorePath"),
                     Choice("paddingPolicy", PaddingPolicies, "paddingPolicy"),
                     Choice("rejectPolicy", RejectPolicies, "rejectPolicy"),
@@ -240,7 +242,7 @@ public static class Schema
                 Fields = new[]
                 {
                     new FieldSpec { Prop = "psk", Kind = FieldKind.Psk },
-                    new FieldSpec { Prop = "IPsks", Kind = FieldKind.StringList },
+                    new FieldSpec { Prop = "IPsks", Kind = FieldKind.SecretList },
                     Choice("paddingPolicy", PaddingPolicies, "paddingPolicy"),
                     new FieldSpec { Prop = "slidingWindowFilterSize", Kind = FieldKind.Integer, Min = 0, Max = int.MaxValue },
                 },
@@ -403,7 +405,7 @@ public static class Schema
         Key = "user",
         Groups = new[]
         {
-            new GroupSpec { Fields = new[] { F("username"), F("password") } },
+            new GroupSpec { Fields = new[] { F("username"), new FieldSpec { Prop = "password", Kind = FieldKind.Secret } } },
         },
     };
 
@@ -453,7 +455,7 @@ public static class Schema
                 Fields = new[]
                 {
                     new FieldSpec { Prop = "config", Kind = FieldKind.Base64 },
-                    new FieldSpec { Prop = "privateKey", Kind = FieldKind.Base64 },
+                    new FieldSpec { Prop = "privateKey", Kind = FieldKind.Secret },
                     F("sendAsRetry"),
                 },
             },
@@ -465,7 +467,7 @@ public static class Schema
         Key = "socks5Client",
         Groups = new[]
         {
-            new GroupSpec { Fields = new[] { F("enableUserPassAuth"), F("username"), F("password") } },
+            new GroupSpec { Fields = new[] { F("enableUserPassAuth"), F("username"), new FieldSpec { Prop = "password", Kind = FieldKind.Secret } } },
         },
     };
 
@@ -474,7 +476,7 @@ public static class Schema
         Key = "httpClient",
         Groups = new[]
         {
-            new GroupSpec { Fields = new[] { F("useTls"), F("serverName"), F("useBasicAuth"), F("username"), F("password") } },
+            new GroupSpec { Fields = new[] { F("useTls"), F("serverName"), F("useBasicAuth"), F("username"), new FieldSpec { Prop = "password", Kind = FieldKind.Secret } } },
             new GroupSpec
             {
                 TitleKey = "section.tlsCert",
@@ -717,7 +719,7 @@ public static class Schema
                     new FieldSpec { Prop = "trustedProxies", Kind = FieldKind.PrefixList },
                     F("realIpHeaderKey"),
                     new FieldSpec { Prop = "staticPath", Kind = FieldKind.Folder },
-                    F("secretPath"),
+                    new FieldSpec { Prop = "secretPath", Kind = FieldKind.Secret },
                 },
             },
             new GroupSpec

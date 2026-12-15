@@ -582,6 +582,11 @@ public sealed class ProfilesPage : UserControl, IDisposable
             return;
         if (_dirty && !SaveNow())
             return;
+        if (Window is null)
+            return;
+        if (!await Dialogs.ConfirmAsync(Window, Loc.T("profiles.exportSecretTitle"),
+                Loc.T("profiles.exportSecretBody"), "ui.export"))
+            return;
         var name = _editingProfile;
         var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
@@ -608,6 +613,9 @@ public sealed class ProfilesPage : UserControl, IDisposable
     private async void ShowRawJson()
     {
         if (_config is null || _editingProfile is null || Window is null)
+            return;
+        if (!await Dialogs.ConfirmAsync(Window, Loc.T("profiles.rawSecretTitle"),
+                Loc.T("profiles.rawSecretBody"), "ui.open"))
             return;
         var json = ConfigJson.Serialize(_config);
         var edited = await Dialogs.JsonAsync(Window, Loc.T("profiles.rawJson"), json);

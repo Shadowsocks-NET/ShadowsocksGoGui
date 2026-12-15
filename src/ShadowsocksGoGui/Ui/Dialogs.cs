@@ -149,7 +149,8 @@ public static class Dialogs
         var urlBox = new TextBox { Text = url, Classes = { "field" }, PlaceholderText = Loc.T("subs.urlPlaceholder") };
         var content = DialogBody(Loc.T(titleKey), null,
             UiKit.Text(Loc.T("subs.name"), "fieldLabel"), nameBox,
-            UiKit.Text(Loc.T("subs.url"), "fieldLabel"), urlBox);
+            UiKit.Text(Loc.T("subs.url"), "fieldLabel"), urlBox,
+            UiKit.Caption(Loc.T("subs.urlSecretHint")));
         var win = BuildWindow(Loc.T(titleKey), content, 520, 360);
         (string, string)? result = null;
         var row = ButtonRow(win, () => !string.IsNullOrWhiteSpace(urlBox.Text), () =>

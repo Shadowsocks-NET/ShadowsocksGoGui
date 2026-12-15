@@ -120,11 +120,7 @@ public sealed class HomePage : UserControl, IDisposable
             AppHost.Core.ClearLog();
             _log.Text = "";
         }, "link"));
-        logHeader.Children.Add(UiKit.Button("home.copyLogs", () =>
-        {
-            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-                _ = clipboard.SetTextAsync(_log.Text ?? "");
-        }, "link"));
+        logHeader.Children.Add(UiKit.Button("home.copyLogs", () => _ = CopyLogsAsync(), "link"));
         logHeader.Children.Add(UiKit.Button("home.openLogs", () => AppHost.OpenInExplorer(AppPaths.LogsDir), "link"));
 
         var logCard = UiKit.Card(UiKit.Stack(8, logHeader, _log));
@@ -581,6 +577,19 @@ public sealed class HomePage : UserControl, IDisposable
     // -----------------------------------------------------------------------
     // Log
     // -----------------------------------------------------------------------
+
+    private async Task CopyLogsAsync()
+    {
+        if (Window is null)
+            return;
+        if (!await Dialogs.ConfirmAsync(Window, Loc.T("home.copyLogsTitle"),
+                Loc.T("home.copyLogsBody"), "ui.copy"))
+            return;
+
+        var text = PrivacyText.RedactLogLine(_log.Text ?? "");
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            await clipboard.SetTextAsync(text);
+    }
 
     private void OnLogLine(object? sender, string line)
     {

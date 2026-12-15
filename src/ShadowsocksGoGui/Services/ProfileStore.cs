@@ -70,7 +70,13 @@ public static class ProfileStore
 
     public static ConfigFile Load(string name) => ConfigJson.Load(PathFor(name));
 
-    public static void Save(string name, ConfigFile config) => ConfigJson.Save(PathFor(name), config);
+    public static void Save(string name, ConfigFile config)
+    {
+        var path = PathFor(name);
+        ConfigJson.Save(path, config);
+        // Profiles contain PSKs; do not keep a second plaintext copy in .bak.
+        AtomicFile.DeleteBackup(path);
+    }
 
     public static string Create(string name, ProfileTemplate template)
     {
@@ -133,6 +139,8 @@ public static class ProfileStore
     public static void Export(string name, string destination)
     {
         File.Copy(PathFor(name), destination, true);
+        // Exported JSON contains PSKs; do not leave it world-readable on Unix.
+        AppPaths.RestrictFile(destination);
     }
 
     // -----------------------------------------------------------------------

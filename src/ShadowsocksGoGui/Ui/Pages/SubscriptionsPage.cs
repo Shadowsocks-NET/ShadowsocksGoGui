@@ -23,6 +23,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     private readonly StackPanel _nodesHost = new() { Spacing = 4 };
     private readonly TextBlock _detailTitle = UiKit.Text("", null, size: 18);
     private readonly TextBlock _detailMeta = UiKit.Text("", "caption", wrap: true);
+    private readonly StackPanel _detailMetaHost = new() { Spacing = 3 };
     private readonly TextBlock _status = UiKit.Text("", "caption", wrap: true);
     private readonly ComboBox _targetCombo = new() { MinWidth = 200, Classes = { "field" } };
     private readonly Button _addButton;
@@ -50,7 +51,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         _detailTitle.FontWeight = FontWeight.SemiBold;
         var detailHeader = new StackPanel { Spacing = 2 };
         detailHeader.Children.Add(_detailTitle);
-        detailHeader.Children.Add(_detailMeta);
+        detailHeader.Children.Add(_detailMetaHost);
 
         var importRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 6) };
         importRow.Children.Add(Pad(UiKit.Key("subs.targetProfile", "fieldLabel")));
@@ -118,6 +119,15 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     private void Rebuild()
     {
         var subs = SubscriptionService.All();
+        if (SubscriptionService.LoadError.Length > 0)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            _status.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+        }
+        else
+        {
+            _status.ClearValue(TextBlock.ForegroundProperty);
+        }
         if (_selectedId is null || subs.All(s => s.Id != _selectedId))
             _selectedId = subs.FirstOrDefault()?.Id;
 
@@ -178,15 +188,38 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         if (sub is null)
         {
             _detailTitle.Text = Loc.T("subs.title");
+            _detailMetaHost.Children.Clear();
             _detailMeta.Text = Loc.T("subs.subtitle");
+            _detailMetaHost.Children.Add(_detailMeta);
             _nodesHost.Children.Add(UiKit.Empty("subs.noNodes"));
             return;
         }
 
         _detailTitle.Text = sub.Name;
-        _detailMeta.Text = sub.Url + (sub.LastError.Length > 0 ? "\n" + sub.LastError : "");
+        _detailMetaHost.Children.Clear();
+
+        var urlRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var urlText = UiKit.Text(PrivacyText.RedactUrl(sub.Url), "mono", size: 11.5, wrap: true);
+        var revealed = false;
+        var toggle = UiKit.RawButton(Loc.T("ui.show"), () => { });
+        toggle.Classes.Add("link");
+        toggle.Click += (_, _) =>
+        {
+            revealed = !revealed;
+            urlText.Text = revealed ? sub.Url : PrivacyText.RedactUrl(sub.Url);
+            toggle.Content = Loc.T(revealed ? "ui.hide" : "ui.show");
+        };
+        urlRow.Children.Add(urlText);
+        urlRow.Children.Add(toggle);
+        _detailMetaHost.Children.Add(urlRow);
+        _detailMetaHost.Children.Add(UiKit.Caption(Loc.T("subs.urlHidden")));
+
         if (sub.LastError.Length > 0)
+        {
+            _detailMeta.Text = PrivacyText.Scrub(sub.Url, sub.LastError);
             _detailMeta.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+            _detailMetaHost.Children.Add(_detailMeta);
+        }
 
         if (sub.Nodes.Count == 0)
         {
@@ -254,10 +287,26 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (Window is null)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         var result = await Dialogs.SubscriptionAsync(Window, "dialog.addSubscription");
         if (result is null)
             return;
+        if (!SafeHttp.TryParseHttps(result.Value.Url, out _, out _))
+        {
+            _status.Text = Loc.T("subs.httpsOnly");
+            return;
+        }
         var info = SubscriptionService.Add(result.Value.Name, result.Value.Url);
+        if (info is null)
+        {
+            _status.Text = SubscriptionService.SaveError;
+            Rebuild();
+            return;
+        }
         _selectedId = info.Id;
         _status.Text = Loc.T("ui.loading");
         var (ok, message) = await SubscriptionService.UpdateAsync(info);
@@ -269,6 +318,11 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (_busy)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         _busy = true;
         _status.Text = Loc.F("subs.updating", info.Name);
         try
@@ -288,6 +342,11 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (_busy)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         _busy = true;
         var okCount = 0;
         var failCount = 0;
@@ -306,12 +365,32 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (Window is null)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         var result = await Dialogs.SubscriptionAsync(Window, "dialog.editSubscription", info.Name, info.Url);
         if (result is null)
             return;
+        if (!SafeHttp.TryParseHttps(result.Value.Url, out _, out _))
+        {
+            _status.Text = Loc.T("subs.httpsOnly");
+            return;
+        }
+
+        var oldName = info.Name;
+        var oldUrl = info.Url;
         info.Name = result.Value.Name;
         info.Url = result.Value.Url;
-        SubscriptionService.Save();
+        if (!SubscriptionService.Save())
+        {
+            info.Name = oldName;
+            info.Url = oldUrl;
+            _status.Text = SubscriptionService.SaveError;
+            Rebuild();
+            return;
+        }
         Rebuild();
     }
 
@@ -319,12 +398,22 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         if (Window is null)
             return;
+        if (SubscriptionService.IsReadOnly)
+        {
+            _status.Text = SubscriptionService.LoadError;
+            return;
+        }
         if (AppHost.Settings.ConfirmDestructiveActions)
         {
             if (!await Dialogs.ConfirmAsync(Window, Loc.T("ui.confirmDeleteTitle"), Loc.F("subs.deleteConfirm", info.Name)))
                 return;
         }
-        SubscriptionService.Delete(info);
+        if (!SubscriptionService.Delete(info))
+        {
+            _status.Text = SubscriptionService.SaveError;
+            Rebuild();
+            return;
+        }
         _selectedId = null;
         Rebuild();
     }
