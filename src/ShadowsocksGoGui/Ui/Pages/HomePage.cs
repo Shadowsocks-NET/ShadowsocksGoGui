@@ -122,6 +122,7 @@ public sealed class HomePage : UserControl, IDisposable
         }, "link"));
         logHeader.Children.Add(UiKit.Button("home.copyLogs", () => _ = CopyLogsAsync(), "link"));
         logHeader.Children.Add(UiKit.Button("home.openLogs", () => AppHost.OpenInExplorer(AppPaths.LogsDir), "link"));
+        logHeader.Children.Add(UiKit.Button("home.openCoreLogs", () => AppHost.OpenInExplorer(AppPaths.CoreLogsDir), "link"));
 
         var logCard = UiKit.Card(UiKit.Stack(8, logHeader, _log));
 

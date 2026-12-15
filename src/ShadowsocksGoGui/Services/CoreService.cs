@@ -60,6 +60,9 @@ public sealed class CoreService
     private CoreRunState? _runState;
     private readonly List<string> _log = new();
     private const int MaxLogLines = 2000;
+    private CoreLogWriter? _fileLog;
+    private bool _logToFile = true;
+    private int _logRetentionDays = 30;
 
     /// <summary>Upper bound for a downloaded core archive; the real one is ~10 MB.</summary>
     private const long MaxArchiveBytes = 512L * 1024 * 1024;
@@ -86,6 +89,65 @@ public sealed class CoreService
 
     public event EventHandler<string>? LogLine;
     public event EventHandler? StateChanged;
+
+    /// <summary>
+    /// Turns the daily core log files on or off. Disabling closes the current files; the
+    /// next start opens them again with the new retention window.
+    /// </summary>
+    public void ConfigureFileLogging(bool enabled, int retentionDays)
+    {
+        CoreLogWriter? closing = null;
+        lock (_gate)
+        {
+            _logToFile = enabled;
+            _logRetentionDays = Math.Max(0, retentionDays);
+            if (!enabled)
+            {
+                closing = _fileLog;
+                _fileLog = null;
+            }
+            else if (_fileLog is not null && _fileLog.RetentionDays != _logRetentionDays)
+            {
+                closing = _fileLog;
+                _fileLog = null;
+            }
+        }
+
+        closing?.Dispose();
+    }
+
+    /// <summary>Writes everything queued to the core log files; called on stop and exit.</summary>
+    public void FlushFileLog()
+    {
+        CoreLogWriter? writer;
+        lock (_gate)
+            writer = _fileLog;
+        writer?.Flush();
+    }
+
+    public string? CurrentCoreLogDirectory => _logToFile ? AppPaths.CoreLogsDir : null;
+
+    private CoreLogWriter? EnsureFileLog()
+    {
+        lock (_gate)
+        {
+            if (!_logToFile)
+                return null;
+            if (_fileLog is not null)
+                return _fileLog;
+            try
+            {
+                _fileLog = new CoreLogWriter(AppPaths.CoreLogsDir, _logRetentionDays);
+                return _fileLog;
+            }
+            catch (Exception ex)
+            {
+                _logToFile = false;
+                Diag.Exception("CoreService.EnsureFileLog", ex);
+                return null;
+            }
+        }
+    }
 
     public IReadOnlyList<string> LogSnapshot()
     {
@@ -308,8 +370,8 @@ public sealed class CoreService
             process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             var capturedProcess = process;
             var capturedState = runState;
-            process.OutputDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data); };
-            process.ErrorDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data); };
+            process.OutputDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data, CoreLogStream.StdOut); };
+            process.ErrorDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data, CoreLogStream.StdErr); };
             process.Exited += (_, _) => HandleProcessExited(capturedProcess, capturedState);
 
             if (!process.Start())
@@ -325,7 +387,7 @@ public sealed class CoreService
             }
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
-            AppendLog($"[gui] started {psi.FileName} (pid {process.Id})");
+            AppendLog($"[gui] started {psi.FileName} (pid {process.Id})", fromCore: false);
             StateChanged?.Invoke(this, EventArgs.Empty);
 
             await Task.Delay(startupProbeDelay ?? TimeSpan.FromMilliseconds(900), ct);
@@ -409,7 +471,7 @@ public sealed class CoreService
     private void HandleProcessExited(Process process, CoreRunState runState)
     {
         var hasCode = TryGetExitedCode(process, out var exitCode);
-        AppendLog(hasCode ? $"[core] process exited (code {exitCode})" : "[core] process exited");
+        AppendLog(hasCode ? $"[core] process exited (code {exitCode})" : "[core] process exited", fromCore: false);
 
         bool isCurrent;
         bool shouldDispose;
@@ -476,7 +538,7 @@ public sealed class CoreService
             if (p.HasExited)
                 return;
             p.Kill(true);
-            AppendLog("[gui] core killed during shutdown");
+            AppendLog("[gui] core killed during shutdown", fromCore: false);
         }
         catch
         {
@@ -512,7 +574,7 @@ public sealed class CoreService
             {
                 if (!p.HasExited)
                 {
-                    AppendLog("[gui] stopping core");
+                    AppendLog("[gui] stopping core", fromCore: false);
                     p.Kill(true);
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
                     try { await p.WaitForExitAsync(cts.Token); } catch { }
@@ -520,13 +582,15 @@ public sealed class CoreService
             }
             catch (Exception ex)
             {
-                AppendLog("[gui] stop failed: " + ex.Message);
+                AppendLog("[gui] stop failed: " + ex.Message, fromCore: false);
             }
             finally
             {
                 try { p.Dispose(); } catch { }
                 if (!keepSystemProxy)
                     _applySystemProxy(null);
+                // The process is gone, so nothing else will be written: flush before returning.
+                FlushFileLog();
                 StateChanged?.Invoke(this, EventArgs.Empty);
             }
         }
@@ -542,7 +606,7 @@ public sealed class CoreService
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void AppendLog(string line)
+    private void AppendLog(string line, CoreLogStream stream = CoreLogStream.StdOut, bool fromCore = true)
     {
         // Core info-level lines include targetAddress/username for every connection.
         // Redact at ingest so the log box, clipboard and screenshots stay safe.
@@ -554,6 +618,12 @@ public sealed class CoreService
                 _log.RemoveRange(0, _log.Count - MaxLogLines);
         }
         LogLine?.Invoke(this, stamped);
+
+        // The files on disk keep the core's own text: redacting targetAddress and username
+        // would leave nothing to debug with. They live in a 0700 folder with 0600 files, and
+        // the README states that they contain connection targets.
+        var fileLog = EnsureFileLog();
+        fileLog?.Enqueue(stream, fromCore ? line : $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}");
     }
 
     // -----------------------------------------------------------------------

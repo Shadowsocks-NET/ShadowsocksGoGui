@@ -148,9 +148,26 @@ rules/prefixes/           # IP 前缀规则集
 rules/library.json        # 规则集元数据
 subscriptions/            # 订阅与解析出的节点
 core/                     # 自动下载的 ss-go 可执行文件
-logs/gui.log               # GUI 自身日志
+logs/gui.log              # GUI 自身日志
+logs/core/                # 核心标准输出/错误，按天滚动（见下）
 settings.json             # GUI 设置（不写入 ss-go 配置）
 ```
+
+### 核心日志
+
+默认开启，按天写入，命名与当初用 WinSW 托管 `shadowsocks-go` 时一致：
+
+```text
+logs/core/ssgo_20260804.out.log   # 核心标准输出 + GUI 生命周期行（[gui] started/stopping…）
+logs/core/ssgo_20260804.err.log   # 核心标准错误
+```
+
+- 追加写、UTF-8（无 BOM）、LF 换行，跨零点自动切换到当天文件，核心重启也会接着写。
+- 默认保留 30 天，可在设置 → 运行 → 「核心日志保留」改成 7/14/90 天或永久保留；过期文件在启动时和跨天时清理。
+- **文件里是核心的原始输出**，含每个连接的目标地址与用户名；界面和剪贴板仍是脱敏后的内容。
+  目录权限为仅当前用户可访问（Unix `0700`，Windows 去掉继承的 ACE），请勿把文件直接贴到公开场合。
+- 输出量由日志级别决定：默认 `warn` 只记警告和错误，要看到连接明细请在设置里把日志级别调到 `info`。
+- 关闭开关后不再生成新文件，已有文件保留。旧版 WinSW 的日志不会自动迁移。
 
 ## 规则集格式
 

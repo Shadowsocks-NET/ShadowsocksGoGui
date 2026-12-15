@@ -30,6 +30,9 @@ public static class AppPaths
     public static string SubscriptionsDir => Path.Combine(DataRoot, "subscriptions");
     public static string CoreDir => Path.Combine(DataRoot, "core");
     public static string LogsDir => Path.Combine(DataRoot, "logs");
+
+    /// <summary>Daily rolling files with the core's own stdout/stderr, one pair per day.</summary>
+    public static string CoreLogsDir => Path.Combine(LogsDir, "core");
     public static string SettingsFile => Path.Combine(DataRoot, "settings.json");
     public static string RuleLibraryFile => Path.Combine(RulesDir, "library.json");
     public static string SubscriptionsFile => Path.Combine(SubscriptionsDir, "subscriptions.json");
@@ -47,7 +50,7 @@ public static class AppPaths
 
     public static void EnsureCreated()
     {
-        foreach (var dir in new[] { DataRoot, ProfilesDir, RulesDir, DomainRulesDir, PrefixRulesDir, SubscriptionsDir, CoreDir, LogsDir })
+        foreach (var dir in new[] { DataRoot, ProfilesDir, RulesDir, DomainRulesDir, PrefixRulesDir, SubscriptionsDir, CoreDir, LogsDir, CoreLogsDir })
         {
             Directory.CreateDirectory(dir);
             RestrictDirectory(dir);

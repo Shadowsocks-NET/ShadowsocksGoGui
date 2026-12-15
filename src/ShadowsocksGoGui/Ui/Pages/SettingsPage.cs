@@ -36,6 +36,8 @@ public sealed class SettingsPage : UserControl, IDisposable
     private readonly CheckBox _autoCheck = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _autoDownload = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _checkSubs = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _coreLogToFile = new() { Classes = { "field" }, Content = "" };
+    private readonly ComboBox _coreLogRetention = new() { Classes = { "field" } };
     private readonly CheckBox _trayEnabled = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _closeToTray = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _startMinimized = new() { Classes = { "field" }, Content = "" };
@@ -115,6 +117,7 @@ public sealed class SettingsPage : UserControl, IDisposable
         _inlineHelp.IsChecked = s.ShowInlineHelp;
         _confirmDelete.IsChecked = s.ConfirmDestructiveActions;
         _checkSubs.IsChecked = s.CheckSubscriptionUpdatesOnStartup;
+        _coreLogToFile.IsChecked = s.CoreLogToFile;
         _trayEnabled.IsChecked = s.EnableTrayIcon && OperatingSystem.IsWindows();
         _closeToTray.IsChecked = _trayEnabled.IsChecked == true && s.CloseToTray;
         _startMinimized.IsChecked = _trayEnabled.IsChecked == true && s.StartMinimized;
@@ -152,6 +155,19 @@ public sealed class SettingsPage : UserControl, IDisposable
         foreach (var seconds in new[] { 2, 3, 5, 10, 15, 30, 60 })
             _refresh.Items.Add(new ComboBoxItem { Content = $"{seconds} {Loc.T("ui.seconds")}", Tag = seconds });
         SelectByTag(_refresh, s.StatsRefreshSeconds);
+
+        _coreLogRetention.Items.Clear();
+        foreach (var (days, labelKey) in new[]
+                 {
+                     (7, "settings.coreLogDays7"),
+                     (14, "settings.coreLogDays14"),
+                     (30, "settings.coreLogDays30"),
+                     (90, "settings.coreLogDays90"),
+                     (0, "settings.coreLogKeepAll"),
+                 })
+            _coreLogRetention.Items.Add(new ComboBoxItem { Content = Loc.T(labelKey), Tag = days });
+        SelectByTag(_coreLogRetention, s.CoreLogRetentionDays);
+        _coreLogRetention.IsEnabled = s.CoreLogToFile;
     }
 
     private static void SelectByTag(ComboBox combo, object tag)
@@ -483,12 +499,31 @@ public sealed class SettingsPage : UserControl, IDisposable
             if (!_loading)
                 AppHost.Settings.CheckSubscriptionUpdatesOnStartup = _checkSubs.IsChecked == true;
         };
+        _coreLogToFile.IsCheckedChanged += (_, _) =>
+        {
+            if (_loading)
+                return;
+            AppHost.Settings.CoreLogToFile = _coreLogToFile.IsChecked == true;
+            _coreLogRetention.IsEnabled = AppHost.Settings.CoreLogToFile;
+            AppHost.Core.ConfigureFileLogging(AppHost.Settings.CoreLogToFile, AppHost.Settings.CoreLogRetentionDays);
+        };
+        _coreLogRetention.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _coreLogRetention.SelectedItem is not ComboBoxItem item || item.Tag is not int days)
+                return;
+            AppHost.Settings.CoreLogRetentionDays = days;
+            AppHost.Core.ConfigureFileLogging(AppHost.Settings.CoreLogToFile, AppHost.Settings.CoreLogRetentionDays);
+        };
 
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(UiKit.SectionHeader("settings.runtime"));
         body.Children.Add(UiKit.Text(Loc.T("settings.logLevel"), "fieldLabel"));
         body.Children.Add(_logLevel);
         body.Children.Add(UiKit.Caption(Loc.T("settings.logLevelHint")));
+        body.Children.Add(Line(Loc.T("settings.coreLogToFile"), _coreLogToFile));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.coreLogToFileHint")));
+        body.Children.Add(UiKit.Text(Loc.T("settings.coreLogRetention"), "fieldLabel"));
+        body.Children.Add(_coreLogRetention);
         body.Children.Add(UiKit.Text(Loc.T("settings.statsRefresh"), "fieldLabel"));
         body.Children.Add(_refresh);
         body.Children.Add(Line(Loc.T("settings.confirmDelete"), _confirmDelete));
@@ -508,6 +543,7 @@ public sealed class SettingsPage : UserControl, IDisposable
                      ("settings.rulesDir", AppPaths.RulesDir),
                      ("settings.subsDir", AppPaths.SubscriptionsDir),
                      ("settings.logsDir", AppPaths.LogsDir),
+                     ("settings.coreLogsDir", AppPaths.CoreLogsDir),
                  })
         {
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
