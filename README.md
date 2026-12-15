@@ -6,6 +6,18 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.5.0
+
+- **Subscription secrets are encrypted**: on Windows, node passwords and PSKs (including `iPSKs`) in `subscriptions.json` are written with DPAPI under the current account. Copying the file to another machine or account fails with a clear error instead of looking like an empty list.
+- **Storage fails closed**: when the subscription file cannot be decrypted or is corrupt, the UI stops writing subscriptions and never overwrites the file with an empty list; restoring the file is enough to continue.
+- **Log redaction**: the log view and "Copy log" replace `targetAddress` and `username` with placeholders, so screenshots and pasted logs do not leak destinations.
+- **Core logs on disk**: `logs/core/ssgo_YYYYMMDD.out.log` and `.err.log`, named exactly like the old WinSW service. 30 days are kept by default; Settings offers 7/14/90 days or forever, and the overview has a button that opens the folder.
+- **Startup subscription checks wait for the proxy**: checks run only after the core's proxy is ready, so the app does not connect directly at launch or retry endlessly while offline.
+- **GUI requests go through the core proxy**: update checks no longer depend on the cached system proxy.
+- **Stricter core updates**: the per-asset digest is preferred, `SHA256SUMS.txt` is the fallback, and installation is refused when neither is available; archives and executables are size-capped.
+- **More complete config round-trips**: unknown fields are preserved, `unixListeners` accepts numeric `owner`/`group`, and deleting a running profile no longer leaves stale state or leaks the core process handle.
+- CI now runs the test suite on Windows as well.
+
 ## What's new in v1.4.4
 
 - Windows system proxy sync now mirrors only the active profile's local HTTP listener and writes a plain `host:port` proxy. It no longer writes the advanced `http=...;https=...;socks=...` form or falls back to SOCKS5, so Windows Settings can display and edit the proxy correctly.
@@ -41,10 +53,10 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained single-file build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.4.4-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
+`ShadowsocksGoGui-v1.5.0-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
-v1.4.4 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
+v1.5.0 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
 
 - Windows / Linux / macOS: `.tar.zst`
 - Checksums: `SHA256SUMS.txt`

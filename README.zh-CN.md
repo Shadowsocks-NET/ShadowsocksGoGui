@@ -9,6 +9,18 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.5.0 更新
+
+- **订阅文件加密**：`subscriptions.json` 里的节点密码与 PSK（含 `iPSKs`）在 Windows 上用当前账户的 DPAPI 加密后落盘；文件被复制到其他机器或账户下无法解密，程序会明确报错，而不是当成空订阅。
+- **存储失败时 fail closed**：订阅文件解密失败或损坏时，界面停止写入订阅，不会用空列表覆盖原文件；把文件恢复回去就能继续用。
+- **日志脱敏**：界面日志框和「复制日志」都会把 `targetAddress`、`username` 换成占位符，截图或贴日志不会带出访问目标。
+- **核心日志按天落盘**：`logs/core/ssgo_YYYYMMDD.out.log` 与 `.err.log`，命名与以前用 WinSW 托管时一致；默认保留 30 天，可在设置里改成 7/14/90 天或永久，界面可直接打开该目录。
+- **启动时的订阅检查更克制**：等核心代理就绪后再检查，避免启动瞬间直连，也不会在离线时反复失败。
+- **GUI 的联网请求走核心代理**：更新检查等请求不再依赖系统代理缓存。
+- **核心更新更严格**：优先用 asset digest 校验，缺失时回退 `SHA256SUMS.txt`，两者都拿不到就拒绝安装；解压包与可执行文件都有大小上限。
+- **配置往返更完整**：未知字段原样保留，`unixListeners` 的 `owner`/`group` 支持数字 UID/GID；修复删除正在运行的 profile 后的状态残留与核心进程句柄泄漏。
+- CI 增加 Windows 测试矩阵。
+
 ## v1.4.4 更新
 
 - Windows 系统代理同步现在只使用当前配置的本地 HTTP 监听，写入简单的 `host:port`；不再写 `http=...;https=...;socks=...` 高级格式，也不再回退 SOCKS5，Windows 设置页可以正常显示和编辑。
@@ -44,10 +56,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.4.4-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.5.0-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.4.4 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.5.0 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`
