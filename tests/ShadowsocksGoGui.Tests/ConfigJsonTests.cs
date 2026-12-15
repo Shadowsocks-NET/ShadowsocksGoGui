@@ -93,6 +93,73 @@ public class ConfigJsonTests
         Assert.True(File.Exists(path));
     }
 
+    [Fact]
+    public void RoundTrip_PreservesNumericAndStringUnixListenerOwnerGroup()
+    {
+        const string json = """
+            {
+              "servers": [
+                {
+                  "name": "unix-srv",
+                  "protocol": "socks5",
+                  "unixListeners": [
+                    { "network": "unix", "address": "/tmp/a.sock", "owner": "1000", "group": 2000 },
+                    { "network": "unix", "address": "/tmp/b.sock", "owner": "nobody", "group": "nogroup" }
+                  ]
+                }
+              ]
+            }
+            """;
+
+        var cfg = ConfigJson.Parse(json);
+        var serialized = ConfigJson.Serialize(cfg);
+        var reloaded = ConfigJson.Parse(serialized);
+
+        var listeners = reloaded.Servers[0].UnixListeners;
+        Assert.Equal(2, listeners.Count);
+        Assert.Equal("1000", listeners[0].Owner);
+        Assert.Equal("2000", listeners[0].Group);
+        Assert.Equal("nobody", listeners[1].Owner);
+        Assert.Equal("nogroup", listeners[1].Group);
+
+        using var doc = JsonDocument.Parse(serialized);
+        var first = doc.RootElement.GetProperty("servers")[0].GetProperty("unixListeners")[0];
+        Assert.Equal(JsonValueKind.Number, first.GetProperty("owner").ValueKind);
+        Assert.Equal(1000, first.GetProperty("owner").GetInt32());
+        Assert.Equal(JsonValueKind.Number, first.GetProperty("group").ValueKind);
+        Assert.Equal(2000, first.GetProperty("group").GetInt32());
+    }
+
+    [Fact]
+    public void RoundTrip_PreservesUnknownFieldsOnZeroValuedNestedObjects()
+    {
+        const string json = """
+            {
+              "stats": { "futureStatsOption": "keep-me" },
+              "servers": [
+                {
+                  "name": "s1",
+                  "protocol": "socks5",
+                  "socks5": { "futureSocks5Flag": true },
+                  "tcpListeners": [
+                    { "network": "tcp", "address": "127.0.0.1:1080" }
+                  ]
+                }
+              ]
+            }
+            """;
+
+        var cfg = ConfigJson.Parse(json);
+        var serialized = ConfigJson.Serialize(cfg);
+
+        using var doc = JsonDocument.Parse(serialized);
+        Assert.True(doc.RootElement.TryGetProperty("stats", out var stats));
+        Assert.Equal("keep-me", stats.GetProperty("futureStatsOption").GetString());
+
+        var socks5 = doc.RootElement.GetProperty("servers")[0].GetProperty("socks5");
+        Assert.True(socks5.GetProperty("futureSocks5Flag").GetBoolean());
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public string Path { get; } = Directory.CreateTempSubdirectory("ssgo-tests-").FullName;

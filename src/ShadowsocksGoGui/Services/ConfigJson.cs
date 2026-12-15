@@ -110,7 +110,7 @@ public static class ConfigJson
                 continue;
 
             // jsoncfg.IntOrString: emit a JSON number when the text is an integer.
-            if ((name is "owner" or "group") && v is string os && os.Length > 0 && os.All(char.IsDigit))
+            if ((name is "owner" or "group") && v is string os && os.Length > 0 && os.All(char.IsAsciiDigit))
             {
                 if (long.TryParse(os, NumberStyles.None, CultureInfo.InvariantCulture, out var lv))
                 {
@@ -167,7 +167,9 @@ public static class ConfigJson
                 return je.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined;
             case IEnumerable e:
                 return !e.Cast<object?>().Any();
-            case CfgObject:
+            case CfgObject cfg:
+                if (cfg.Extra is { Count: > 0 })
+                    return false;
                 foreach (var p in value.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
                 {
                     if (p.GetCustomAttribute<JsonExtensionDataAttribute>() is not null)

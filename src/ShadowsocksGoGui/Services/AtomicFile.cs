@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -95,8 +96,13 @@ internal static class AtomicFile
     }
 
     /// <summary>Copies a stream while enforcing a hard byte limit (guards against decompression bombs).</summary>
+    public static Task<long> CopyAsync(Stream source, Stream destination, long maxBytes,
+        CancellationToken ct = default) =>
+        CopyAsync(source, destination, maxBytes, totalBytes: 0, progress: null, ct);
+
+    /// <summary>Copies a stream while enforcing a hard byte limit and optionally reporting progress.</summary>
     public static async Task<long> CopyAsync(Stream source, Stream destination, long maxBytes,
-        CancellationToken ct = default)
+        long totalBytes, IProgress<(long Received, long Total)>? progress, CancellationToken ct = default)
     {
         var buffer = new byte[81920];
         long total = 0;
@@ -112,7 +118,28 @@ internal static class AtomicFile
                     $"Data exceeded the {maxBytes / (1024 * 1024)} MB limit and was rejected.");
 
             await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            progress?.Report((total, totalBytes));
         }
+    }
+
+    /// <summary>Computes the lowercase hex SHA-256 digest of a file.</summary>
+    public static async Task<string> ComputeSha256Async(string path, CancellationToken ct = default)
+    {
+        await using var stream = File.OpenRead(path);
+        using var sha = SHA256.Create();
+        var hash = await sha.ComputeHashAsync(stream, ct).ConfigureAwait(false);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    /// <summary>Compares a computed lowercase hex SHA-256 digest with an expected hex string or <c>sha256:</c>-prefixed digest.</summary>
+    public static bool MatchesSha256(string actualHex, string? digestOrHex)
+    {
+        if (string.IsNullOrWhiteSpace(digestOrHex))
+            return false;
+        var expected = digestOrHex.Trim();
+        if (expected.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+            expected = expected["sha256:".Length..];
+        return expected.Length == 64 && string.Equals(actualHex, expected, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void DeleteTemps(string full)
