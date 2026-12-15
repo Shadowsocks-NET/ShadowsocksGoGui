@@ -33,6 +33,7 @@ public static class AppHost
         CoreWebProxy.Resolver = () => Core.IsRunning ? SystemProxyService.ResolveHttpProxyUri(CurrentConfig) : null;
         AppPaths.EnsureCreated();
         Settings = AppSettingsStore.Load();
+        Core.ConfigureFileLogging(Settings.CoreLogToFile, Settings.CoreLogRetentionDays);
         Loc.SetLanguage(string.IsNullOrWhiteSpace(Settings.Language) ? Loc.ZhHans : Settings.Language);
         Settings.Language = Loc.Language;
 

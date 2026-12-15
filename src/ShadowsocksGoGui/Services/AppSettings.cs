@@ -28,6 +28,8 @@ public sealed class AppSettings : ObservableObject
     private bool _syncSystemProxy = OperatingSystem.IsWindows();
     private string _startupProfileMode = "last";
     private string _startupProfile = "";
+    private bool _coreLogToFile = true;
+    private int _coreLogRetentionDays = 30;
 
     public string CorePath { get => _corePath; set { if (SetProperty(ref _corePath, value ?? "")) AppSettingsStore.RequestSave(); } }
     public bool AutoCheckCoreUpdates { get => _autoCheckCoreUpdates; set { if (SetProperty(ref _autoCheckCoreUpdates, value)) AppSettingsStore.RequestSave(); } }
@@ -48,6 +50,16 @@ public sealed class AppSettings : ObservableObject
     public bool SyncSystemProxy { get => _syncSystemProxy; set { if (SetProperty(ref _syncSystemProxy, value)) AppSettingsStore.RequestSave(); } }
     public string StartupProfileMode { get => _startupProfileMode; set { if (SetProperty(ref _startupProfileMode, value ?? "last")) AppSettingsStore.RequestSave(); } }
     public string StartupProfile { get => _startupProfile; set { if (SetProperty(ref _startupProfile, value ?? "")) AppSettingsStore.RequestSave(); } }
+
+    /// <summary>Keeps the core's own stdout/stderr in daily files, like the WinSW service did.</summary>
+    public bool CoreLogToFile { get => _coreLogToFile; set { if (SetProperty(ref _coreLogToFile, value)) AppSettingsStore.RequestSave(); } }
+
+    /// <summary>Days of core log files to keep; 0 keeps every file.</summary>
+    public int CoreLogRetentionDays
+    {
+        get => _coreLogRetentionDays;
+        set { if (SetProperty(ref _coreLogRetentionDays, Math.Clamp(value, 0, 3650))) AppSettingsStore.RequestSave(); }
+    }
 }
 
 public static class AppSettingsStore

@@ -123,8 +123,24 @@ rules/library.json        # rule-set metadata
 subscriptions/            # subscriptions and parsed nodes
 core/                     # downloaded ss-go executable
 logs/gui.log              # GUI log
+logs/core/                # core stdout/stderr, rolled daily (see below)
 settings.json             # GUI settings (never written into ss-go configs)
 ```
+
+### Core logs
+
+Enabled by default and written per day, using the same names the core had under WinSW:
+
+```text
+logs/core/ssgo_20260804.out.log   # core stdout plus GUI lifecycle lines ([gui] started/stopping…)
+logs/core/ssgo_20260804.err.log   # core stderr
+```
+
+- Append-only, UTF-8 without BOM, LF newlines. Files switch at midnight and continue across core restarts.
+- 30 days are kept by default; Settings → Runtime → "Keep core logs" offers 7/14/90 days or forever. Expired files are pruned at startup and on rollover.
+- **The files contain the core's raw output**, including the destination and username of every connection. The log view and clipboard stay redacted. The folder is owner-only (Unix `0700`, Windows inherited ACEs removed), but do not paste these files in public.
+- Volume follows the log level: the default `warn` only records warnings and errors; set it to `info` to keep per-connection detail.
+- Turning the switch off stops new files from being created; existing ones are left alone. Logs from the old WinSW service are not migrated.
 
 ## Rule-set format
 
