@@ -6,6 +6,12 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.5.1
+
+- Fixed the GUI reporting its own version as `0.0.0` in Settings → GUI update. The version regex was declared after `CurrentVersion`, so it was still null during static initialization and the failed read fell back to `0.0.0`. Every build since v1.4.2 was affected.
+- Self-update no longer misjudges releases: it used to treat every release, including the installed one, as newer and kept offering "Download and install"; versions are now compared for real.
+- The startup User-Agent is back to `ShadowsocksGoGui/<real version>`, and an unexpected failure while reading the version is written to `logs/gui.log` instead of being swallowed.
+
 ## What's new in v1.5.0
 
 - **Subscription secrets are encrypted**: on Windows, node passwords and PSKs (including `iPSKs`) in `subscriptions.json` are written with DPAPI under the current account. Copying the file to another machine or account fails with a clear error instead of looking like an empty list.
@@ -53,10 +59,10 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained single-file build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.5.0-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
+`ShadowsocksGoGui-v1.5.1-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
-v1.5.0 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
+v1.5.1 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
 
 - Windows / Linux / macOS: `.tar.zst`
 - Checksums: `SHA256SUMS.txt`

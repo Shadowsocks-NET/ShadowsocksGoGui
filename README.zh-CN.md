@@ -9,6 +9,12 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.5.1 更新
+
+- 修复「设置 → GUI 更新」里的当前版本一直显示 `0.0.0`：版本号正则原先声明在 `CurrentVersion` 之后，静态初始化时还没赋值，读取失败后回退成了 `0.0.0`。v1.4.2 以来的版本都受影响。
+- 随之修复自更新误判：以前认为任何发布（包括已安装的同一个版本）都比当前新，会反复提示「下载并安装」；现在按真实版本比较。
+- 启动时的 User-Agent 恢复为 `ShadowsocksGoGui/<真实版本>`；版本读取出现意外异常时会写入 `logs/gui.log`，不再静默吞掉。
+
 ## v1.5.0 更新
 
 - **订阅文件加密**：`subscriptions.json` 里的节点密码与 PSK（含 `iPSKs`）在 Windows 上用当前账户的 DPAPI 加密后落盘；文件被复制到其他机器或账户下无法解密，程序会明确报错，而不是当成空订阅。
@@ -56,10 +62,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.5.0-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.5.1-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.5.0 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.5.1 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`
