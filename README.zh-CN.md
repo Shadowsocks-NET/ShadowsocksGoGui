@@ -9,6 +9,11 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.4.4 更新
+
+- Windows 系统代理同步现在只使用当前配置的本地 HTTP 监听，写入简单的 `host:port`；不再写 `http=...;https=...;socks=...` 高级格式，也不再回退 SOCKS5，Windows 设置页可以正常显示和编辑。
+- 当前配置没有可用 HTTP 监听时不会启用系统代理，并恢复原设置。
+
 ## v1.4.3 更新
 
 - 点击配置列表只会打开对应编辑器，不再把该配置设为当前配置，也不会重启核心或修改系统代理。
@@ -39,10 +44,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.4.3-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.4.4-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.4.3 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.4.4 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`

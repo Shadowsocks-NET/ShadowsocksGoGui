@@ -565,7 +565,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 return;
         }
         _dirty = false;
-        if (!AppHost.DeleteProfile(name))
+        if (!await AppHost.DeleteProfileAsync(name))
         {
             await Dialogs.InfoAsync(Window, Loc.T("ui.error"), Loc.F("profiles.deleteFailed", name));
             return;
