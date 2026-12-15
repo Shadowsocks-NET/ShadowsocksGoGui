@@ -54,6 +54,14 @@ public static class AppUpdateService
     /// <summary>Upper bound for the extracted executable.</summary>
     private const long MaxExeBytes = 256L * 1024 * 1024;
 
+    // Must be declared before CurrentVersion: static field initializers run in textual
+    // order, and ReadCurrentVersion -> ParseVersion reads this regex. When it lived at the
+    // bottom of the file it was still null while CurrentVersion initialized, the resulting
+    // NullReferenceException was swallowed by ReadCurrentVersion, and every build since
+    // v1.4.2 reported its version as 0.0.0.
+    private static readonly Regex VersionPattern = new(@"(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     public static Version CurrentVersion { get; } = ReadCurrentVersion();
 
     public static string CurrentVersionText
@@ -500,8 +508,10 @@ public static class AppUpdateService
             var version = Assembly.GetExecutingAssembly().GetName().Version;
             return version ?? new Version(0, 0, 0, 0);
         }
-        catch
+        catch (Exception ex)
         {
+            // Never fail startup, but leave a trace: a silent 0.0.0 hid a real bug before.
+            Diag.Exception("AppUpdateService.ReadCurrentVersion", ex);
             return new Version(0, 0, 0, 0);
         }
     }
@@ -543,9 +553,6 @@ public static class AppUpdateService
 
         return Normalize(latest) > Normalize(installed);
     }
-
-    private static readonly Regex VersionPattern = new(@"(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static Version Normalize(Version v) =>
         new(v.Major, v.Minor, Math.Max(v.Build, 0), Math.Max(v.Revision, 0));

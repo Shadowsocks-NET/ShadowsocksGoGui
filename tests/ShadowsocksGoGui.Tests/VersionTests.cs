@@ -1,3 +1,4 @@
+using System.Reflection;
 using ShadowsocksGoGui.Services;
 using Xunit;
 
@@ -5,6 +6,20 @@ namespace ShadowsocksGoGui.Tests;
 
 public class VersionTests
 {
+    // Regression: VersionPattern used to be declared after CurrentVersion, so the regex was
+    // still null while CurrentVersion initialized, ReadCurrentVersion swallowed the
+    // NullReferenceException and the GUI reported its own version as 0.0.0.
+    [Fact]
+    public void CurrentVersion_ComesFromTheAssemblyInformationalVersion()
+    {
+        var info = typeof(AppUpdateService).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        var expected = AppUpdateService.ParseVersion(info);
+
+        Assert.NotNull(expected);
+        Assert.NotEqual(0, expected!.Major);
+        Assert.Equal($"{expected.Major}.{expected.Minor}.{expected.Build}", AppUpdateService.CurrentVersionText);
+    }
     // Regression: the updater used to compare versions with string.Contains, which announced a
     // downgrade from 1.10.0 to 1.1.0 and hid real updates in other combinations.
     [Theory]
