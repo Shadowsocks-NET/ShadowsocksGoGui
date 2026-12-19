@@ -37,12 +37,26 @@ public sealed class HomePage : UserControl, IDisposable
     private readonly StackPanel _trafficHost = new() { Spacing = 8 };
     private readonly ComboBox _serverCombo = new() { MinWidth = 200, Classes = { "field" } };
     private readonly ListBox _logList;
+    private readonly Border _logHintBanner;
+    private readonly TextBlock _logHintTitle;
+    private readonly TextBlock _logHintDetail;
     private readonly TextBox _logFilterBox = new() { Width = 220, Classes = { "field" } };
     private readonly ComboBox _logLevelFilter = new() { Width = 140, Classes = { "field" } };
     private readonly CheckBox _logAutoScroll = new() { Content = Loc.T("home.logAutoScroll"), IsChecked = true };
     private readonly TextBlock _logCountBadge = UiKit.Text("", "caption");
     private readonly ObservableCollection<CoreLogEntry> _visibleLogs = new();
     private readonly List<CoreLogEntry> _allLogs = new();
+    private readonly Dictionary<string, int> _hintCounts = new(StringComparer.Ordinal);
+    private readonly IBrush _hintWarnBg;
+    private readonly IBrush _hintWarnBorder;
+    private readonly IBrush _hintWarnTitleBrush;
+    private readonly IBrush _hintWarnDetailBrush;
+    private readonly IBrush _hintErrBg;
+    private readonly IBrush _hintErrBorder;
+    private readonly IBrush _hintErrTitleBrush;
+    private readonly IBrush _hintErrDetailBrush;
+    private CoreLogHintMatch? _activeBannerHint;
+    private string? _dismissedHintId;
     private readonly TextBlock _lastUpdate = UiKit.Text("", "caption");
     private readonly TextBlock _apiError = UiKit.Text("", "caption");
     private readonly CheckBox _autoRefresh = new() { Content = Loc.T("home.autoRefresh"), IsChecked = true };
@@ -111,6 +125,49 @@ public sealed class HomePage : UserControl, IDisposable
         var warnBrush = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#FBBF24" : "#D97706"));
         var guiBrush = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#60A5FA" : "#2563EB"));
         var infoBrush = new SolidColorBrush(UiKit.TextColor);
+        var inlineHintInfoBrush = new SolidColorBrush(UiKit.SecondaryColor);
+        var inlineHintWarnBrush = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#FDE68A" : "#92400E"));
+        var inlineHintErrBrush = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#FCA5A5" : "#991B1B"));
+
+        _hintWarnBg = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#3B2F12") : Color.Parse("#FEF3C7"));
+        _hintWarnBorder = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#B45309") : Color.Parse("#F59E0B"));
+        _hintWarnTitleBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FCD34D") : Color.Parse("#92400E"));
+        _hintWarnDetailBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FDE68A") : Color.Parse("#78350F"));
+        _hintErrBg = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#3B1619") : Color.Parse("#FEE2E2"));
+        _hintErrBorder = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#B91C1C") : Color.Parse("#EF4444"));
+        _hintErrTitleBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FCA5A5") : Color.Parse("#991B1B"));
+        _hintErrDetailBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FECACA") : Color.Parse("#7F1D1D"));
+
+        _logHintTitle = UiKit.Text("", null, size: 12, wrap: true);
+        _logHintTitle.FontWeight = FontWeight.SemiBold;
+        _logHintDetail = UiKit.Text("", "caption", wrap: true);
+        var hintDismiss = new Button { Content = Loc.T("home.logHintDismiss") };
+        hintDismiss.Classes.Add("link");
+        hintDismiss.VerticalAlignment = VerticalAlignment.Center;
+        hintDismiss.Margin = new Thickness(12, 0, 0, 0);
+        var hintTextStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        hintTextStack.Children.Add(_logHintTitle);
+        hintTextStack.Children.Add(_logHintDetail);
+        var hintGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(hintTextStack, 0);
+        Grid.SetColumn(hintDismiss, 1);
+        hintGrid.Children.Add(hintTextStack);
+        hintGrid.Children.Add(hintDismiss);
+        _logHintBanner = new Border
+        {
+            Child = hintGrid,
+            Padding = new Thickness(12, 8),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            IsVisible = false,
+        };
+        hintDismiss.Click += (_, _) =>
+        {
+            if (_activeBannerHint is { } active)
+                _dismissedHintId = active.Id;
+            _logHintBanner.IsVisible = false;
+        };
+
         _logList = new ListBox
         {
             ItemsSource = _visibleLogs,
@@ -129,7 +186,7 @@ public sealed class HomePage : UserControl, IDisposable
                     CoreLogSeverity.Gui => guiBrush,
                     _ => infoBrush,
                 };
-                return new SelectableTextBlock
+                var lineBlock = new SelectableTextBlock
                 {
                     Text = entry?.Text ?? "",
                     FontFamily = monoFont,
@@ -138,6 +195,30 @@ public sealed class HomePage : UserControl, IDisposable
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(2, 1),
                 };
+                if (entry?.Hint is not { } hint)
+                    return lineBlock;
+
+                var title = Loc.T(hint.TitleKey);
+                var detail = Loc.T(hint.DetailKey);
+                var hintBrush = hint.Severity switch
+                {
+                    CoreLogSeverity.Error => inlineHintErrBrush,
+                    CoreLogSeverity.Warn => inlineHintWarnBrush,
+                    _ => inlineHintInfoBrush,
+                };
+                var hintBlock = new TextBlock
+                {
+                    Text = Loc.F("home.logHintInline", title, detail),
+                    FontSize = 11,
+                    Foreground = hintBrush,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(12, 0, 2, 2),
+                };
+                var panel = new StackPanel { Spacing = 1 };
+                panel.Children.Add(lineBlock);
+                panel.Children.Add(hintBlock);
+                ToolTip.SetTip(panel, $"{title}\n{detail}");
+                return panel;
             }),
         };
 
@@ -262,6 +343,7 @@ public sealed class HomePage : UserControl, IDisposable
             _allLogs.Clear();
             _visibleLogs.Clear();
             _pausedNewCount = 0;
+            ResetLogHintBanner();
             UpdateLogCountBadge();
         }, "link")));
         logHeader.Children.Add(Pad(UiKit.Button("home.copyLogs", () => _ = CopyLogsAsync(), "link")));
@@ -275,7 +357,7 @@ public sealed class HomePage : UserControl, IDisposable
         _logCountBadge.VerticalAlignment = VerticalAlignment.Center;
         logTools.Children.Add(Pad(_logCountBadge));
 
-        var logCard = UiKit.Card(UiKit.Stack(8, logHeader, logTools, _logList));
+        var logCard = UiKit.Card(UiKit.Stack(8, logHeader, logTools, _logHintBanner, _logList));
 
         var root = new StackPanel { Spacing = 0 };
         root.Children.Add(UiKit.PageHeader("home.title", "home.subtitle"));
@@ -303,9 +385,14 @@ public sealed class HomePage : UserControl, IDisposable
         AppHost.Core.LogLine += OnLogLine;
 
         foreach (var line in AppHost.Core.LogSnapshot())
-            _allLogs.Add(new CoreLogEntry(line, CoreLogFilter.Classify(line)));
+        {
+            var entry = CreateLogEntry(line);
+            _allLogs.Add(entry);
+            RecordHintForBanner(line, entry.Hint);
+        }
         if (_allLogs.Count > MaxLogEntries)
             _allLogs.RemoveRange(0, _allLogs.Count - MaxLogEntries);
+        UpdateLogHintBanner();
         RebuildVisibleLogs();
         BuildProfileCombo();
         BuildOverview();
@@ -904,10 +991,11 @@ public sealed class HomePage : UserControl, IDisposable
 
         while (_pendingLogs.TryDequeue(out var line))
         {
-            var entry = new CoreLogEntry(line, CoreLogFilter.Classify(line));
+            var entry = CreateLogEntry(line);
             _allLogs.Add(entry);
             if (_allLogs.Count > MaxLogEntries)
                 _allLogs.RemoveAt(0);
+            RecordHintForBanner(line, entry.Hint);
 
             if (autoScroll)
             {
@@ -927,7 +1015,57 @@ public sealed class HomePage : UserControl, IDisposable
 
         if (addedVisible && autoScroll && _visibleLogs.Count > 0)
             _logList.ScrollIntoView(_visibleLogs[^1]);
+        UpdateLogHintBanner();
         UpdateLogCountBadge();
+    }
+
+    private static CoreLogEntry CreateLogEntry(string line) =>
+        new(line, CoreLogFilter.Classify(line), CoreLogHint.Match(line));
+
+    private void RecordHintForBanner(string line, CoreLogHintMatch? hint)
+    {
+        if (line.Contains("[gui] started ", StringComparison.OrdinalIgnoreCase))
+        {
+            ResetLogHintBanner();
+            return;
+        }
+
+        if (hint is not { SurfaceInBanner: true })
+            return;
+
+        _hintCounts[hint.Id] = _hintCounts.TryGetValue(hint.Id, out var count) ? count + 1 : 1;
+        _activeBannerHint = hint;
+        if (_dismissedHintId is not null && !string.Equals(_dismissedHintId, hint.Id, StringComparison.Ordinal))
+            _dismissedHintId = null;
+    }
+
+    private void ResetLogHintBanner()
+    {
+        _hintCounts.Clear();
+        _activeBannerHint = null;
+        _dismissedHintId = null;
+        _logHintBanner.IsVisible = false;
+    }
+
+    private void UpdateLogHintBanner()
+    {
+        if (_activeBannerHint is not { } hint || string.Equals(_dismissedHintId, hint.Id, StringComparison.Ordinal))
+        {
+            _logHintBanner.IsVisible = false;
+            return;
+        }
+
+        var isError = hint.Severity == CoreLogSeverity.Error;
+        _logHintBanner.Background = isError ? _hintErrBg : _hintWarnBg;
+        _logHintBanner.BorderBrush = isError ? _hintErrBorder : _hintWarnBorder;
+        _logHintTitle.Foreground = isError ? _hintErrTitleBrush : _hintWarnTitleBrush;
+        _logHintDetail.Foreground = isError ? _hintErrDetailBrush : _hintWarnDetailBrush;
+
+        var title = Loc.T(hint.TitleKey);
+        var count = _hintCounts.TryGetValue(hint.Id, out var c) ? c : 1;
+        _logHintTitle.Text = count > 1 ? Loc.F("home.logHintCount", title, count) : title;
+        _logHintDetail.Text = Loc.T(hint.DetailKey);
+        _logHintBanner.IsVisible = true;
     }
 
     private void RebuildVisibleLogs()

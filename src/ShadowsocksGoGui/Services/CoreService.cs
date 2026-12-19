@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using ShadowsocksGoGui.Localization;
 using ShadowsocksGoGui.Models;
 using ZstdSharp;
 
@@ -47,6 +48,10 @@ public sealed class CoreService : IDisposable
 {
     private sealed class CoreRunState
     {
+        private const int MaxRecentLines = 32;
+        private readonly object _outputGate = new();
+        private readonly Queue<string> _recentOutput = new();
+
         public string ExePath { get; init; } = "";
         public Uri? CoreProxyUri { get; init; }
         public volatile bool KeepSystemProxyOnExit;
@@ -55,6 +60,24 @@ public sealed class CoreService : IDisposable
         public bool Stopping;
         public bool ProxyApplied;
         public bool Disposed;
+
+        public void RecordOutput(string line)
+        {
+            if (string.IsNullOrEmpty(line))
+                return;
+            lock (_outputGate)
+            {
+                _recentOutput.Enqueue(line);
+                while (_recentOutput.Count > MaxRecentLines)
+                    _recentOutput.Dequeue();
+            }
+        }
+
+        public string[] SnapshotOutput()
+        {
+            lock (_outputGate)
+                return _recentOutput.ToArray();
+        }
     }
 
     private readonly record struct VersionCacheKey(string FullPath, DateTime LastWriteUtc, long Length);
@@ -455,8 +478,22 @@ public sealed class CoreService : IDisposable
             process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             var capturedProcess = process;
             var capturedState = runState;
-            process.OutputDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data, CoreLogStream.StdOut); };
-            process.ErrorDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data, CoreLogStream.StdErr); };
+            process.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data is not null)
+                {
+                    capturedState.RecordOutput(e.Data);
+                    AppendLog(e.Data, CoreLogStream.StdOut);
+                }
+            };
+            process.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data is not null)
+                {
+                    capturedState.RecordOutput(e.Data);
+                    AppendLog(e.Data, CoreLogStream.StdErr);
+                }
+            };
             process.Exited += (_, _) => HandleProcessExited(capturedProcess, capturedState);
 
             if (!process.Start())
@@ -480,11 +517,12 @@ public sealed class CoreService : IDisposable
             await Task.Delay(startupProbeDelay ?? TimeSpan.FromMilliseconds(900), ct);
             if (TryGetExitedCode(process, out var earlyExitCode))
             {
+                var earlyMessage = await BuildEarlyExitMessageAsync(earlyExitCode, runState, ct);
                 FinishFailedStartup(process, runState);
                 return new CoreRunResult
                 {
                     Success = false,
-                    Message = $"shadowsocks-go exited immediately (code {earlyExitCode}). Check the log for details.",
+                    Message = earlyMessage,
                 };
             }
 
@@ -497,11 +535,12 @@ public sealed class CoreService : IDisposable
             }
             if (!aliveBeforeProxy)
             {
+                var earlyMessage = await BuildEarlyExitMessageAsync(null, runState, ct);
                 FinishFailedStartup(process, runState);
                 return new CoreRunResult
                 {
                     Success = false,
-                    Message = "shadowsocks-go exited immediately. Check the log for details.",
+                    Message = earlyMessage,
                 };
             }
 
@@ -519,13 +558,12 @@ public sealed class CoreService : IDisposable
             }
             if (exitedAfterProxy)
             {
+                var earlyMessage = await BuildEarlyExitMessageAsync(postProxyExitCode >= 0 ? postProxyExitCode : null, runState, ct);
                 FinishFailedStartup(process, runState);
                 return new CoreRunResult
                 {
                     Success = false,
-                    Message = postProxyExitCode >= 0
-                        ? $"shadowsocks-go exited immediately (code {postProxyExitCode}). Check the log for details."
-                        : "shadowsocks-go exited immediately. Check the log for details.",
+                    Message = earlyMessage,
                 };
             }
 
@@ -549,6 +587,27 @@ public sealed class CoreService : IDisposable
         {
             _lifecycleGate.Release();
         }
+    }
+
+    private static async Task<string> BuildEarlyExitMessageAsync(int? exitCode, CoreRunState runState, CancellationToken ct)
+    {
+        var lines = runState.SnapshotOutput();
+        if (lines.Length == 0)
+        {
+            // Give async stdout/stderr callbacks a brief window to deliver final error lines.
+            try { await Task.Delay(40, ct); } catch (OperationCanceledException) { }
+            lines = runState.SnapshotOutput();
+        }
+
+        var hint = CoreLogHint.FindLatest(lines);
+        var prefix = exitCode is { } code
+            ? $"shadowsocks-go exited immediately (code {code})"
+            : "shadowsocks-go exited immediately";
+
+        if (hint is not null)
+            return $"{prefix}: {Loc.T(hint.TitleKey)} — {Loc.T(hint.DetailKey)}";
+
+        return $"{prefix}. Check the log for details.";
     }
 
     private void TryDisposeProcess(Process process, CoreRunState runState)
