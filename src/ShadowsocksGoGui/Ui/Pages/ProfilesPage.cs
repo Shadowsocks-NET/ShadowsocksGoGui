@@ -35,7 +35,9 @@ public sealed class ProfilesPage : UserControl, IDisposable
     private Button? _activateButton;
     private TextBlock? _inactiveHint;
     private Border? _restartBanner;
+    private TextBlock? _restartSummary;
     private Button? _restartButton;
+    private Button? _diffButton;
     private bool _loading;
     private bool _dirty;
     private bool _switching;
@@ -210,9 +212,31 @@ public sealed class ProfilesPage : UserControl, IDisposable
         if (_restartBanner is null)
             return;
         var isActive = _editingProfile is not null && _editingProfile == AppHost.CurrentProfileName;
-        _restartBanner.IsVisible = isActive && AppHost.Core.IsRunning && AppHost.ActiveProfileModifiedWhileRunning;
+        var show = isActive && AppHost.Core.IsRunning && AppHost.ActiveProfileModifiedWhileRunning;
+        _restartBanner.IsVisible = show;
+        if (show && _restartSummary is not null)
+        {
+            var summary = ConfigDiff.FormatSummary(
+                AppHost.RunningConfigDiffs,
+                (count, list) => Loc.F("ui.diffSummary", count, list),
+                extra => Loc.F("ui.diffMore", extra));
+            _restartSummary.Text = summary;
+            _restartSummary.IsVisible = summary.Length > 0;
+        }
         if (_restartButton is not null)
             _restartButton.IsEnabled = !_restarting && !_switching;
+        if (_diffButton is not null)
+            _diffButton.IsVisible = AppHost.RunningConfigDiffs.Count > 0;
+    }
+
+    private async Task ShowConfigDiffAsync()
+    {
+        var owner = Window;
+        if (owner is null)
+            return;
+        var shouldRestart = await Dialogs.ConfigDiffAsync(owner, AppHost.RunningConfigDiffs, offerRestart: true);
+        if (shouldRestart && !_disposed)
+            await RestartCoreAsync();
     }
 
     private async Task RestartCoreAsync()
@@ -269,7 +293,10 @@ public sealed class ProfilesPage : UserControl, IDisposable
         _activateButton = null;
         _inactiveHint = null;
         _restartBanner = null;
+        _restartSummary = null;
         _restartButton = null;
+        _diffButton = null;
+        _form.ProfileName = name;
         _dirty = false;
         _saveStatus.Text = "";
 
@@ -359,7 +386,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
             _dirty = false;
             _saveStatus.Text = Loc.F("profiles.savedAt", DateTime.Now.ToString("HH:mm:ss"));
             if (_editingProfile == AppHost.CurrentProfileName && AppHost.Core.IsRunning)
-                AppHost.MarkActiveProfileModified();
+                AppHost.SyncRunningConfigModified(_editingProfile, _config);
             AppHost.NotifyProfilesChanged();
             return true;
         }
@@ -438,15 +465,30 @@ public sealed class ProfilesPage : UserControl, IDisposable
         _editorHost.Children.Add(UiKit.Card(headerStack));
 
         _restartButton = UiKit.Button("ui.restartCore", () => _ = RestartCoreAsync(), "primary");
+        _diffButton = UiKit.Button("ui.viewChanges", () => _ = ShowConfigDiffAsync(), "ghost");
         var bannerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var bannerText = UiKit.Text(Loc.T("ui.restartNeeded"), null, size: 12.5, wrap: true);
         bannerText.FontWeight = FontWeight.SemiBold;
         bannerText.Foreground = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FCD34D") : Color.Parse("#92400E"));
-        Grid.SetColumn(bannerText, 0);
-        Grid.SetColumn(_restartButton, 1);
-        _restartButton.Margin = new Thickness(12, 0, 0, 0);
-        bannerGrid.Children.Add(bannerText);
-        bannerGrid.Children.Add(_restartButton);
+        _restartSummary = UiKit.Text("", "caption", wrap: true);
+        _restartSummary.Foreground = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FDE68A") : Color.Parse("#78350F"));
+        _restartSummary.IsVisible = false;
+        var bannerInfo = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        bannerInfo.Children.Add(bannerText);
+        bannerInfo.Children.Add(_restartSummary);
+        var bannerActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0),
+        };
+        bannerActions.Children.Add(_diffButton);
+        bannerActions.Children.Add(_restartButton);
+        Grid.SetColumn(bannerInfo, 0);
+        Grid.SetColumn(bannerActions, 1);
+        bannerGrid.Children.Add(bannerInfo);
+        bannerGrid.Children.Add(bannerActions);
         _restartBanner = new Border
         {
             Child = bannerGrid,
@@ -466,11 +508,11 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
         // Servers
         _editorHost.Children.Add(Section("profiles.sectionServers", "profiles.sectionServersDesc",
-            _form.BuildObjectCollection(cfg, cfg.Servers, "server", () => new ServerConfig { Name = "server" })));
+            _form.BuildObjectCollection(cfg, cfg.Servers, "server", () => new ServerConfig { Name = "server" }, basePath: "servers")));
 
         // Clients
         _editorHost.Children.Add(Section("profiles.sectionClients", "profiles.sectionClientsDesc",
-            _form.BuildObjectCollection(cfg, cfg.Clients, "client", () => new ClientConfig { Name = "client" })));
+            _form.BuildObjectCollection(cfg, cfg.Clients, "client", () => new ClientConfig { Name = "client" }, basePath: "clients")));
 
         // Groups
         _editorHost.Children.Add(Section("profiles.sectionGroups", "profiles.sectionGroupsDesc",
@@ -480,7 +522,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 group.Tcp.Policy = "round-robin";
                 group.Udp.Policy = "round-robin";
                 return group;
-            })));
+            }, basePath: "clientGroups")));
 
         // DNS
         _editorHost.Children.Add(Section("profiles.sectionDns", "profiles.sectionDnsDesc",
@@ -490,28 +532,28 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 Type = "plain",
                 AddrPort = "1.1.1.1:53",
                 TcpClientName = cfg.Clients.FirstOrDefault()?.Name ?? "",
-            })));
+            }, basePath: "dns")));
 
         // Router
         var routerCard = UiKit.Card(UiKit.Stack(0,
             UiKit.SectionHeader("profiles.sectionRouter", "profiles.sectionRouterDesc"),
-            _form.BuildGroups(cfg.Router, Schema.Router)));
+            _form.BuildGroups(cfg.Router, Schema.Router, basePath: "router")));
         _editorHost.Children.Add(routerCard);
 
         // API
         _editorHost.Children.Add(UiKit.Card(UiKit.Stack(0,
             UiKit.SectionHeader("profiles.sectionApi", "profiles.sectionApiDesc"),
-            _form.BuildGroups(cfg.Api, Schema.Api))));
+            _form.BuildGroups(cfg.Api, Schema.Api, basePath: "api"))));
 
         // Certificates
         _editorHost.Children.Add(UiKit.Card(UiKit.Stack(0,
             UiKit.SectionHeader("profiles.sectionCerts", "profiles.sectionCertsDesc"),
-            _form.BuildGroups(cfg.Certs, Schema.CertStore))));
+            _form.BuildGroups(cfg.Certs, Schema.CertStore, basePath: "certs"))));
 
         // Legacy stats
         _editorHost.Children.Add(UiKit.Card(UiKit.Stack(4,
             UiKit.SectionHeader("profiles.sectionStats", "profiles.statsDesc"),
-            _form.BuildGroups(cfg.Stats, Schema.Stats))));
+            _form.BuildGroups(cfg.Stats, Schema.Stats, basePath: "stats"))));
 
         var hint = UiKit.Caption(Loc.T("settings.aboutText"));
         _editorHost.Children.Add(hint);
@@ -763,6 +805,8 @@ public sealed class ProfilesPage : UserControl, IDisposable
             if (_disposed || edited is null || _editingProfile is null)
                 return;
             var parsed = ConfigJson.Parse(edited);
+            if (string.Equals(ConfigJson.Serialize(parsed), json, StringComparison.Ordinal))
+                return;
             ProfileStore.Save(_editingProfile, parsed);
             _dirty = false;
             if (_editingProfile == AppHost.CurrentProfileName)
@@ -832,6 +876,12 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 cfg.Router.PrefixSets.Add(new PrefixSetConfig { Name = name, Path = info.Path });
                 addedPrefix++;
             }
+        }
+
+        if (addedDomain == 0 && addedPrefix == 0)
+        {
+            _saveStatus.Text = Loc.F("profiles.syncSetsDone", 0, 0);
+            return;
         }
 
         cfg.RaiseAnyChanged();

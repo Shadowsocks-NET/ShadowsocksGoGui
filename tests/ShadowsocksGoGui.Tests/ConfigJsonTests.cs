@@ -187,8 +187,13 @@ public class ConfigJsonTests
     [Fact]
     public void Parse_StripsNullElementsAndSuppressesAnyChanged()
     {
+        var threadId = Environment.CurrentManagedThreadId;
         var fired = 0;
-        void Handler(object? _, EventArgs __) => Interlocked.Increment(ref fired);
+        void Handler(object? _, EventArgs __)
+        {
+            if (Environment.CurrentManagedThreadId == threadId)
+                Interlocked.Increment(ref fired);
+        }
         CfgObject.AnyChanged += Handler;
         try
         {

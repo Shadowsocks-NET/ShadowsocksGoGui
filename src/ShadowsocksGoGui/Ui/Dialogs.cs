@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -329,6 +330,131 @@ public static class Dialogs
         layout.Children.Add(box);
         layout.Children.Add(close);
         await win.ShowDialog<bool?>(owner);
+    }
+
+    public static async Task<bool> ConfigDiffAsync(
+        Window? owner,
+        IReadOnlyList<ConfigDiffItem> diffs,
+        bool offerRestart = true)
+    {
+        if (owner is null)
+            return false;
+
+        var monoFont = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace");
+        var list = new StackPanel { Spacing = 8 };
+        if (diffs.Count == 0)
+        {
+            list.Children.Add(UiKit.Text(Loc.T("ui.diffNone"), "caption", wrap: true));
+        }
+        else
+        {
+            foreach (var item in diffs)
+            {
+                var (tagKey, color) = item.Kind switch
+                {
+                    ConfigDiffKind.Added => ("ui.diffAdded", "#16A34A"),
+                    ConfigDiffKind.Removed => ("ui.diffRemoved", "#DC2626"),
+                    _ => ("ui.diffChanged", "#D97706"),
+                };
+
+                var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                headerRow.Children.Add(UiKit.Badge(Loc.T(tagKey), color));
+                var pathText = new SelectableTextBlock
+                {
+                    Text = item.DisplayPath,
+                    FontFamily = monoFont,
+                    FontSize = 12.5,
+                    FontWeight = FontWeight.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                headerRow.Children.Add(pathText);
+
+                var cardBody = new StackPanel { Spacing = 4 };
+                cardBody.Children.Add(headerRow);
+
+                if (item.Before is not null)
+                {
+                    cardBody.Children.Add(new SelectableTextBlock
+                    {
+                        Text = "- " + item.Before,
+                        FontFamily = monoFont,
+                        FontSize = 11.5,
+                        Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#B91C1C")),
+                        TextWrapping = TextWrapping.Wrap,
+                    });
+                }
+                if (item.After is not null)
+                {
+                    cardBody.Children.Add(new SelectableTextBlock
+                    {
+                        Text = "+ " + item.After,
+                        FontFamily = monoFont,
+                        FontSize = 11.5,
+                        Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#4ADE80" : "#15803D")),
+                        TextWrapping = TextWrapping.Wrap,
+                    });
+                }
+
+                list.Children.Add(new Border
+                {
+                    Child = cardBody,
+                    Padding = new Thickness(12, 8),
+                    CornerRadius = new CornerRadius(8),
+                    Background = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#1F242D") : Color.Parse("#F8FAFC")),
+                    BorderBrush = new SolidColorBrush(Color.Parse(color)),
+                    BorderThickness = new Thickness(3, 1, 1, 1),
+                });
+            }
+        }
+
+        var scroll = new ScrollViewer
+        {
+            Content = list,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            Padding = new Thickness(0, 0, 6, 0),
+        };
+
+        var header = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 10) };
+        header.Children.Add(UiKit.Text(Loc.T("ui.diffTitle"), null, size: 18));
+        header.Children.Add(UiKit.Text(Loc.T("ui.diffSubtitle"), "caption", wrap: true));
+
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        var win = BuildWindow(Loc.T("ui.diffTitle"), layout, 640, 440, canResize: true);
+        win.MinWidth = 440;
+        win.MinHeight = 280;
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 12, 0, 0),
+        };
+        var close = new Button { Content = Loc.T("ui.close"), IsCancel = true, MinWidth = 88 };
+        close.Click += (_, _) => win.Close(false);
+        buttons.Children.Add(close);
+        if (offerRestart && diffs.Count > 0)
+        {
+            var restart = new Button
+            {
+                Content = Loc.T("ui.restartCore"),
+                Classes = { "primary" },
+                IsDefault = true,
+                MinWidth = 104,
+            };
+            restart.Click += (_, _) => win.Close(true);
+            buttons.Children.Add(restart);
+        }
+
+        Grid.SetRow(header, 0);
+        Grid.SetRow(scroll, 1);
+        Grid.SetRow(buttons, 2);
+        layout.Children.Add(header);
+        layout.Children.Add(scroll);
+        layout.Children.Add(buttons);
+        var result = await win.ShowDialog<bool?>(owner);
+        return result == true;
     }
 }
 

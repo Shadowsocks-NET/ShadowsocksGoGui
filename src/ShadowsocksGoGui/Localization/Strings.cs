@@ -136,6 +136,16 @@ public static class Strings
         ["ui.addToProfile"] = T("添加到配置文件", "Add to profile"),
         ["ui.restartNeeded"] = T("当前正在运行的配置已修改，重启核心后生效。", "The running profile has been modified. Restart the core to apply changes."),
         ["ui.restartCore"] = T("重启核心", "Restart core"),
+        ["ui.viewChanges"] = T("查看改动", "View changes"),
+        ["ui.modifiedBadge"] = T("已修改", "Modified"),
+        ["ui.diffTitle"] = T("待生效的配置改动", "Pending configuration changes"),
+        ["ui.diffSubtitle"] = T("以下字段与当前运行中的核心配置不一致，重启核心后将生效（密钥已脱敏）：", "These fields differ from the running core and will take effect after restarting (secrets redacted):"),
+        ["ui.diffNone"] = T("当前配置与运行中的核心完全一致。", "Current configuration matches the running core."),
+        ["ui.diffSummary"] = T("已改动 {0} 项：{1}", "{0} change(s): {1}"),
+        ["ui.diffMore"] = T("等共额外 {0} 项", "+{0} more"),
+        ["ui.diffAdded"] = T("新增", "Added"),
+        ["ui.diffRemoved"] = T("删除", "Removed"),
+        ["ui.diffChanged"] = T("修改", "Changed"),
         ["ui.restarting"] = T("正在重启核心…", "Restarting core…"),
 
         // Sections used by the schema

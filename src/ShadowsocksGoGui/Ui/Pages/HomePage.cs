@@ -30,7 +30,9 @@ public sealed class HomePage : UserControl, IDisposable
     private readonly Button _start;
     private readonly Button _stop;
     private readonly Border _restartBanner;
+    private readonly TextBlock _restartSummary;
     private readonly Button _restartButton;
+    private readonly Button _diffButton;
     private readonly StackPanel _overviewHost = new() { Spacing = 8 };
     private readonly StackPanel _trafficHost = new() { Spacing = 8 };
     private readonly ComboBox _serverCombo = new() { MinWidth = 200, Classes = { "field" } };
@@ -68,15 +70,30 @@ public sealed class HomePage : UserControl, IDisposable
         _profileCombo.PlaceholderText = Loc.T("ui.selectProfile");
 
         _restartButton = UiKit.Button("ui.restartCore", () => _ = RestartCoreAsync(), "primary");
+        _diffButton = UiKit.Button("ui.viewChanges", () => _ = ShowConfigDiffAsync(), "ghost");
         var restartGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var restartText = UiKit.Text(Loc.T("ui.restartNeeded"), null, size: 12.5, wrap: true);
         restartText.FontWeight = FontWeight.SemiBold;
         restartText.Foreground = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FCD34D") : Color.Parse("#92400E"));
-        Grid.SetColumn(restartText, 0);
-        Grid.SetColumn(_restartButton, 1);
-        _restartButton.Margin = new Thickness(12, 0, 0, 0);
-        restartGrid.Children.Add(restartText);
-        restartGrid.Children.Add(_restartButton);
+        _restartSummary = UiKit.Text("", "caption", wrap: true);
+        _restartSummary.Foreground = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FDE68A") : Color.Parse("#78350F"));
+        _restartSummary.IsVisible = false;
+        var restartInfo = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        restartInfo.Children.Add(restartText);
+        restartInfo.Children.Add(_restartSummary);
+        var restartActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0),
+        };
+        restartActions.Children.Add(_diffButton);
+        restartActions.Children.Add(_restartButton);
+        Grid.SetColumn(restartInfo, 0);
+        Grid.SetColumn(restartActions, 1);
+        restartGrid.Children.Add(restartInfo);
+        restartGrid.Children.Add(restartActions);
         _restartBanner = new Border
         {
             Child = restartGrid,
@@ -409,7 +426,18 @@ public sealed class HomePage : UserControl, IDisposable
         _start.IsEnabled = !busy && !running && AppHost.CurrentProfileName is { Length: > 0 };
         _stop.IsEnabled = !busy && running;
         _profileCombo.IsEnabled = !busy;
-        _restartBanner.IsVisible = running && AppHost.ActiveProfileModifiedWhileRunning;
+        var showRestart = running && AppHost.ActiveProfileModifiedWhileRunning;
+        _restartBanner.IsVisible = showRestart;
+        if (showRestart)
+        {
+            var summary = ConfigDiff.FormatSummary(
+                AppHost.RunningConfigDiffs,
+                (count, list) => Loc.F("ui.diffSummary", count, list),
+                extra => Loc.F("ui.diffMore", extra));
+            _restartSummary.Text = summary;
+            _restartSummary.IsVisible = summary.Length > 0;
+        }
+        _diffButton.IsVisible = AppHost.RunningConfigDiffs.Count > 0;
         _restartButton.IsEnabled = !busy;
         if (_switching)
         {
@@ -452,6 +480,16 @@ public sealed class HomePage : UserControl, IDisposable
     {
         _status.Text = message;
         _status.Foreground = new SolidColorBrush(Color.Parse(error ? "#DC2626" : "#6B7280"));
+    }
+
+    private async Task ShowConfigDiffAsync()
+    {
+        var owner = Window;
+        if (owner is null)
+            return;
+        var shouldRestart = await Dialogs.ConfigDiffAsync(owner, AppHost.RunningConfigDiffs, offerRestart: true);
+        if (shouldRestart && !_disposed)
+            await RestartCoreAsync();
     }
 
     private async Task SwitchProfileAsync(string name)

@@ -139,7 +139,7 @@ public static class UiKit
         return tb;
     }
 
-    public static Control FieldPanel(string label, Control editor, string help, bool required, bool inlineHelp, bool fullWidth = false)
+    public static Control FieldPanel(string label, Control editor, string help, bool required, bool inlineHelp, bool fullWidth = false, Control? statusBadge = null)
     {
         var labelRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 0 };
         var lbl = Text(label, "fieldLabel", wrap: true);
@@ -154,6 +154,12 @@ public static class UiKit
             });
         if (!string.IsNullOrEmpty(help))
             labelRow.Children.Add(HelpIcon(help));
+        if (statusBadge is not null)
+        {
+            statusBadge.Margin = new Thickness(6, 0, 0, 0);
+            statusBadge.VerticalAlignment = VerticalAlignment.Center;
+            labelRow.Children.Add(statusBadge);
+        }
 
         var panel = new StackPanel { Spacing = 5, Margin = new Thickness(0, 0, 0, fullWidth ? 4 : 0) };
         panel.Children.Add(labelRow);

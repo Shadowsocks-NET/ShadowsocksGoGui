@@ -166,7 +166,7 @@ public static class ProfileSwitcher
             return new CoreStartOutcome(false, Error: result.Message);
         }
 
-        AppHost.ClearRestartNeeded();
+        AppHost.RecordRunningConfigSnapshot(name, cfg);
         return new CoreStartOutcome(true);
     }
 }

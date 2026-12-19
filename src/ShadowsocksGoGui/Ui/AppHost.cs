@@ -21,6 +21,10 @@ public static class AppHost
     public static ConfigFile? CurrentConfig { get; private set; }
     public static string? LoadError { get; private set; }
     public static bool ActiveProfileModifiedWhileRunning { get; private set; }
+    public static IReadOnlyList<ConfigDiffItem> RunningConfigDiffs { get; private set; } = Array.Empty<ConfigDiffItem>();
+    public static IReadOnlySet<string> RunningConfigChangedPaths { get; private set; } = new HashSet<string>(StringComparer.Ordinal);
+    private static string? _runningProfileName;
+    private static string? _runningConfigSnapshot;
 
     public static event EventHandler? ProfileChanged;
     public static event EventHandler? ProfilesChanged;
@@ -165,25 +169,88 @@ public static class AppHost
             LoadError = ex.Message;
         }
         ChoiceHub.Attach(CurrentConfig);
-        if (Core.IsRunning)
-            MarkActiveProfileModified();
+        SyncRunningConfigModified(CurrentProfileName, CurrentConfig);
         ProfileChanged?.Invoke(null, EventArgs.Empty);
+    }
+
+    public static void RecordRunningConfigSnapshot(string? profileName, ConfigFile? config)
+    {
+        _runningProfileName = profileName;
+        _runningConfigSnapshot = config is null ? null : ConfigJson.Serialize(config);
+        SetRunningDiffState(false, Array.Empty<ConfigDiffItem>());
+    }
+
+    public static void SyncRunningConfigModified(string? profileName, ConfigFile? config)
+    {
+        if (!Core.IsRunning || string.IsNullOrEmpty(profileName))
+            return;
+        if (_runningProfileName is not null && !string.Equals(profileName, _runningProfileName, StringComparison.Ordinal))
+            return;
+        if (_runningProfileName is null && !string.Equals(profileName, CurrentProfileName, StringComparison.Ordinal))
+            return;
+        var diffs = ComputeRunningConfigDiffs(_runningConfigSnapshot, config);
+        var modified = _runningConfigSnapshot is null || config is null || diffs.Count > 0;
+        SetRunningDiffState(modified, diffs);
+    }
+
+    internal static IReadOnlyList<ConfigDiffItem> ComputeRunningConfigDiffs(string? runningSnapshot, ConfigFile? currentConfig)
+    {
+        if (runningSnapshot is null || currentConfig is null)
+            return Array.Empty<ConfigDiffItem>();
+        return ConfigDiff.Compute(runningSnapshot, ConfigJson.Serialize(currentConfig));
+    }
+
+    internal static bool HasConfigDiverged(string? runningSnapshot, ConfigFile? currentConfig)
+    {
+        if (runningSnapshot is null || currentConfig is null)
+            return true;
+        return !string.Equals(ConfigJson.Serialize(currentConfig), runningSnapshot, StringComparison.Ordinal);
     }
 
     public static void MarkActiveProfileModified()
     {
-        if (!Core.IsRunning || ActiveProfileModifiedWhileRunning)
+        if (!Core.IsRunning)
             return;
-        ActiveProfileModifiedWhileRunning = true;
-        RestartNeededChanged?.Invoke(null, EventArgs.Empty);
+        SetRunningDiffState(true, RunningConfigDiffs);
     }
 
     public static void ClearRestartNeeded()
     {
-        if (!ActiveProfileModifiedWhileRunning)
-            return;
-        ActiveProfileModifiedWhileRunning = false;
-        RestartNeededChanged?.Invoke(null, EventArgs.Empty);
+        if (!Core.IsRunning)
+        {
+            _runningProfileName = null;
+            _runningConfigSnapshot = null;
+        }
+        SetRunningDiffState(false, Array.Empty<ConfigDiffItem>());
+    }
+
+    private static void SetRunningDiffState(bool modified, IReadOnlyList<ConfigDiffItem> diffs)
+    {
+        var prevModified = ActiveProfileModifiedWhileRunning;
+        var prevDiffs = RunningConfigDiffs;
+
+        ActiveProfileModifiedWhileRunning = modified;
+        RunningConfigDiffs = diffs;
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in diffs)
+            if (item.Path.Length > 0)
+                paths.Add(item.Path);
+        RunningConfigChangedPaths = paths;
+
+        if (prevModified != modified || !DiffListsEqual(prevDiffs, diffs))
+            RestartNeededChanged?.Invoke(null, EventArgs.Empty);
+    }
+
+    private static bool DiffListsEqual(IReadOnlyList<ConfigDiffItem> a, IReadOnlyList<ConfigDiffItem> b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a.Count != b.Count)
+            return false;
+        for (var i = 0; i < a.Count; i++)
+            if (a[i] != b[i])
+                return false;
+        return true;
     }
 
     public static void NotifyProfilesChanged() => ProfilesChanged?.Invoke(null, EventArgs.Empty);

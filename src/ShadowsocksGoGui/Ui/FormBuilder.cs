@@ -7,6 +7,7 @@ using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Reflection;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Avalonia;
@@ -38,6 +39,9 @@ public sealed class FormBuilder
     /// so choice sources and defaults must come from this config instead of the active one.
     /// </summary>
     public ConfigFile? Context { get; set; }
+
+    /// <summary>Name of the profile currently rendered by this builder (used to highlight running-core diffs).</summary>
+    public string? ProfileName { get; set; }
 
     public FormBuilder(bool inlineHelp)
     {
@@ -120,18 +124,70 @@ public sealed class FormBuilder
         _unsubscribers.Add(Detach);
     }
 
+    private void SubscribeRestartDiff(Control owner, Action sync)
+    {
+        var subscribed = false;
+        void OnChanged(object? _, EventArgs __) =>
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (subscribed)
+                    sync();
+            });
+        void Detach()
+        {
+            if (!subscribed)
+                return;
+            subscribed = false;
+            AppHost.RestartNeededChanged -= OnChanged;
+            AppHost.Core.StateChanged -= OnChanged;
+        }
+        owner.AttachedToVisualTree += (_, _) =>
+        {
+            if (!subscribed)
+            {
+                subscribed = true;
+                AppHost.RestartNeededChanged += OnChanged;
+                AppHost.Core.StateChanged += OnChanged;
+            }
+            sync();
+        };
+        owner.DetachedFromVisualTree += (_, _) => Detach();
+        _unsubscribers.Add(Detach);
+        sync();
+    }
+
+    private bool IsPathModified(string path) =>
+        !string.IsNullOrEmpty(path) &&
+        AppHost.Core.IsRunning &&
+        AppHost.ActiveProfileModifiedWhileRunning &&
+        ProfileName is not null &&
+        string.Equals(ProfileName, AppHost.CurrentProfileName, StringComparison.Ordinal) &&
+        ConfigDiff.MatchesPathOrDescendant(AppHost.RunningConfigChangedPaths, path);
+
+    private static string GetJsonName(PropertyInfo property)
+    {
+        var attr = property.GetCustomAttribute<JsonPropertyNameAttribute>();
+        if (attr is not null && !string.IsNullOrEmpty(attr.Name))
+            return attr.Name;
+        var name = property.Name;
+        return name.Length == 0 ? name : char.ToLowerInvariant(name[0]) + name[1..];
+    }
+
+    private static string CombinePath(string basePath, string segment) =>
+        string.IsNullOrEmpty(basePath) ? segment : basePath + "." + segment;
+
     // -----------------------------------------------------------------------
     // Groups
     // -----------------------------------------------------------------------
 
-    public Control BuildGroups(CfgObject model, TypeSpec spec, int depth = 0)
+    public Control BuildGroups(CfgObject model, TypeSpec spec, int depth = 0, string basePath = "")
     {
         var host = new StackPanel { Spacing = 0 };
         var entries = new List<(GroupSpec Spec, Control Control)>();
 
         foreach (var group in spec.Groups)
         {
-            var control = BuildGroup(model, group, spec.Key, depth);
+            var control = BuildGroup(model, group, spec.Key, depth, basePath);
             entries.Add((group, control));
             host.Children.Add(control);
         }
@@ -149,25 +205,54 @@ public sealed class FormBuilder
         return host;
     }
 
-    private Control BuildGroup(CfgObject model, GroupSpec group, string typeKey, int depth)
+    private Control BuildGroup(CfgObject model, GroupSpec group, string typeKey, int depth, string basePath)
     {
-        var body = BuildGroupBody(model, group, typeKey, depth);
+        var body = BuildGroupBody(model, group, typeKey, depth, basePath);
 
         if (group.Advanced)
         {
-            var header = new TextBlock
+            var headerText = new TextBlock
             {
                 Text = group.TitleKey is null ? Loc.T("ui.advanced") : Loc.T(group.TitleKey),
                 FontWeight = FontWeight.SemiBold,
                 FontSize = 13.5,
+                VerticalAlignment = VerticalAlignment.Center,
             };
+            var modBadge = UiKit.Badge(Loc.T("ui.modifiedBadge"), "#D97706");
+            modBadge.IsVisible = false;
+            var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            headerRow.Children.Add(headerText);
+            headerRow.Children.Add(modBadge);
+
+            var groupPaths = new List<string>(group.Fields.Length);
+            foreach (var f in group.Fields)
+            {
+                var prop = model.GetType().GetProperty(f.Prop,
+                    BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+                if (prop is not null)
+                    groupPaths.Add(CombinePath(basePath, GetJsonName(prop)));
+            }
+
             var expander = new Expander
             {
-                Header = header,
+                Header = headerRow,
                 Content = new Border { Padding = new Thickness(0, 8, 0, 0), Child = body },
                 IsExpanded = false,
                 Margin = new Thickness(0, 0, 0, 8),
             };
+            SubscribeRestartDiff(expander, () =>
+            {
+                var any = false;
+                foreach (var p in groupPaths)
+                {
+                    if (IsPathModified(p))
+                    {
+                        any = true;
+                        break;
+                    }
+                }
+                modBadge.IsVisible = any;
+            });
             return expander;
         }
 
@@ -178,7 +263,7 @@ public sealed class FormBuilder
         return panel;
     }
 
-    private Control BuildGroupBody(CfgObject model, GroupSpec group, string typeKey, int depth)
+    private Control BuildGroupBody(CfgObject model, GroupSpec group, string typeKey, int depth, string basePath)
     {
         var grid = new Grid
         {
@@ -194,7 +279,7 @@ public sealed class FormBuilder
         }
         foreach (var field in group.Fields)
         {
-            var editor = BuildField(model, field, typeKey, depth);
+            var editor = BuildField(model, field, typeKey, depth, basePath);
             var full = IsFullWidth(field.Kind);
             if (full)
             {
@@ -233,7 +318,7 @@ public sealed class FormBuilder
         FieldKind.Object or FieldKind.ObjectList or FieldKind.CustomDomainSets or FieldKind.CustomPrefixSets or
         FieldKind.CertPemList or FieldKind.MultilineText;
 
-    private Control BuildField(CfgObject model, FieldSpec spec, string typeKey, int depth)
+    private Control BuildField(CfgObject model, FieldSpec spec, string typeKey, int depth, string basePath)
     {
         var property = model.GetType().GetProperty(spec.Prop,
             System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
@@ -244,14 +329,45 @@ public sealed class FormBuilder
             return missing;
         }
 
+        var fieldPath = CombinePath(basePath, GetJsonName(property));
         var label = Loc.Label(spec.Prop);
         var help = Loc.Help(typeKey, spec.Prop);
         var required = property.GetCustomAttribute<CfgRequiredAttribute>() is not null;
-        var editor = BuildEditor(model, property, spec, typeKey, depth);
-        return UiKit.FieldPanel(label, editor, help, required, _inlineHelp, IsFullWidth(spec.Kind));
+        var editor = BuildEditor(model, property, spec, typeKey, depth, fieldPath);
+        var modBadge = UiKit.Badge(Loc.T("ui.modifiedBadge"), "#D97706");
+        modBadge.IsVisible = false;
+        var panel = UiKit.FieldPanel(label, editor, help, required, _inlineHelp, IsFullWidth(spec.Kind), modBadge);
+
+        var isContainer = spec.Kind is FieldKind.Object or FieldKind.ObjectList or FieldKind.CertPemList or FieldKind.CustomDomainSets or FieldKind.CustomPrefixSets;
+        var wrap = new Border { Child = panel };
+        SubscribeRestartDiff(wrap, () =>
+        {
+            var modified = IsPathModified(fieldPath);
+            modBadge.IsVisible = modified;
+            if (!isContainer)
+            {
+                if (modified)
+                {
+                    wrap.BorderBrush = new SolidColorBrush(Color.Parse("#F59E0B"));
+                    wrap.BorderThickness = new Thickness(3, 0, 0, 0);
+                    wrap.Background = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#2B2312") : Color.Parse("#FFFBEB"));
+                    wrap.CornerRadius = new CornerRadius(6);
+                    wrap.Padding = new Thickness(8, 5, 6, 5);
+                }
+                else
+                {
+                    wrap.BorderBrush = null;
+                    wrap.BorderThickness = new Thickness(0);
+                    wrap.Background = null;
+                    wrap.CornerRadius = new CornerRadius(0);
+                    wrap.Padding = new Thickness(0);
+                }
+            }
+        });
+        return wrap;
     }
 
-    private Control BuildEditor(CfgObject model, PropertyInfo property, FieldSpec spec, string typeKey, int depth)
+    private Control BuildEditor(CfgObject model, PropertyInfo property, FieldSpec spec, string typeKey, int depth, string fieldPath)
     {
         var kind = spec.Kind;
         if (kind == FieldKind.Text)
@@ -278,11 +394,11 @@ public sealed class FormBuilder
             FieldKind.Base64 => BuildBase64(model, property, spec),
             FieldKind.Secret => BuildSecret(model, property),
             FieldKind.StringList or FieldKind.IntList or FieldKind.PrefixList or FieldKind.PortList or FieldKind.SecretList => BuildList(model, property, spec),
-            FieldKind.Object => BuildNested(model, property, spec, depth),
-            FieldKind.ObjectList => BuildObjectList(model, property, spec, depth),
-            FieldKind.CertPemList => BuildObjectList(model, property, spec, depth),
-            FieldKind.CustomDomainSets => BuildCustomSets(model, "domain"),
-            FieldKind.CustomPrefixSets => BuildCustomSets(model, "prefix"),
+            FieldKind.Object => BuildNested(model, property, spec, depth, fieldPath),
+            FieldKind.ObjectList => BuildObjectList(model, property, spec, depth, fieldPath),
+            FieldKind.CertPemList => BuildObjectList(model, property, spec, depth, fieldPath),
+            FieldKind.CustomDomainSets => BuildCustomSets(model, "domain", fieldPath),
+            FieldKind.CustomPrefixSets => BuildCustomSets(model, "prefix", fieldPath),
             _ => BuildText(model, property, spec),
         };
     }
@@ -310,7 +426,10 @@ public sealed class FormBuilder
         {
             if (updating)
                 return;
-            property.SetValue(model, box.Text ?? "");
+            var next = box.Text ?? "";
+            if (next == ((string?)property.GetValue(model) ?? ""))
+                return;
+            property.SetValue(model, next);
         };
         SubscribePropertyChanged(box, model, (_, e) =>
         {
@@ -348,8 +467,12 @@ public sealed class FormBuilder
         var updating = false;
         box.TextChanged += (_, _) =>
         {
-            if (!updating)
-                property.SetValue(model, box.Text ?? "");
+            if (updating)
+                return;
+            var next = box.Text ?? "";
+            if (next == ((string?)property.GetValue(model) ?? ""))
+                return;
+            property.SetValue(model, next);
         };
         SubscribePropertyChanged(box, model, (_, e) =>
         {
@@ -770,13 +893,13 @@ public sealed class FormBuilder
         return combo;
     }
 
-    private Control BuildNested(CfgObject model, PropertyInfo property, FieldSpec spec, int depth)
+    private Control BuildNested(CfgObject model, PropertyInfo property, FieldSpec spec, int depth, string fieldPath)
     {
         var value = property.GetValue(model) as CfgObject;
         if (value is null)
             return UiKit.Text("(null)", "caption");
         var itemSpec = Schema.ForKey(spec.ObjectType ?? value.GetType().Name);
-        var inner = BuildGroups(value, itemSpec, depth + 1);
+        var inner = BuildGroups(value, itemSpec, depth + 1, fieldPath);
         var border = new Border
         {
             Child = inner,
@@ -838,8 +961,12 @@ public sealed class FormBuilder
         var updating = false;
         box.TextChanged += (_, _) =>
         {
-            if (!updating)
-                property.SetValue(model, box.Text ?? "");
+            if (updating)
+                return;
+            var next = box.Text ?? "";
+            if (next == ((string?)property.GetValue(model) ?? ""))
+                return;
+            property.SetValue(model, next);
         };
         SubscribePropertyChanged(box, model, (_, e) =>
         {
@@ -1049,18 +1176,18 @@ public sealed class FormBuilder
     // Object lists
     // -----------------------------------------------------------------------
 
-    public Control BuildObjectCollection(CfgObject owner, IList list, string itemType, Func<CfgObject> factory, int depth = 0)
+    public Control BuildObjectCollection(CfgObject owner, IList list, string itemType, Func<CfgObject> factory, int depth = 0, string basePath = "")
     {
         var spec = new FieldSpec { ObjectType = itemType, Factory = factory };
-        return BuildObjectListCore(owner, list, spec, depth);
+        return BuildObjectListCore(owner, list, spec, depth, basePath);
     }
 
-    private Control BuildObjectList(CfgObject model, PropertyInfo property, FieldSpec spec, int depth)
+    private Control BuildObjectList(CfgObject model, PropertyInfo property, FieldSpec spec, int depth, string fieldPath)
     {
-        return BuildObjectListCore(model, property.GetValue(model) as IList, spec, depth);
+        return BuildObjectListCore(model, property.GetValue(model) as IList, spec, depth, fieldPath);
     }
 
-    private Control BuildObjectListCore(CfgObject model, IList? list, FieldSpec spec, int depth)
+    private Control BuildObjectListCore(CfgObject model, IList? list, FieldSpec spec, int depth, string basePath)
     {
         if (list is null)
             return UiKit.Text("(not a list)", "caption");
@@ -1093,7 +1220,8 @@ public sealed class FormBuilder
                     continue;
                 var itemSpecKey = spec.ObjectType ?? item.GetType().Name;
                 var itemSpec = Schema.ForKey(itemSpecKey);
-                var card = BuildItemCard(model, list, item, itemSpec, i, depth, Rebuild, isNotifying,
+                var itemPath = string.IsNullOrEmpty(basePath) ? "" : $"{basePath}[{i.ToString(CultureInfo.InvariantCulture)}]";
+                var card = BuildItemCard(model, list, item, itemSpec, i, depth, itemPath, Rebuild, isNotifying,
                     suppress => suppressCollectionRebuild = suppress);
                 itemsHost.Children.Add(card);
             }
@@ -1135,12 +1263,18 @@ public sealed class FormBuilder
         TypeSpec spec,
         int index,
         int depth,
+        string itemPath,
         Action rebuild,
         bool isNotifying,
         Action<bool> setSuppress)
     {
         var title = UiKit.Text(ItemTitle(item, index), null, size: 13);
         title.FontWeight = FontWeight.SemiBold;
+        var modBadge = UiKit.Badge(Loc.T("ui.modifiedBadge"), "#D97706");
+        modBadge.IsVisible = false;
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        titleRow.Children.Add(title);
+        titleRow.Children.Add(modBadge);
         var initialSub = ItemSubtitle(item);
         var subtitle = UiKit.Text(initialSub, "caption");
         subtitle.IsVisible = initialSub.Length > 0;
@@ -1183,7 +1317,7 @@ public sealed class FormBuilder
 
         var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var titles = new StackPanel { Spacing = 2 };
-        titles.Children.Add(title);
+        titles.Children.Add(titleRow);
         titles.Children.Add(subtitle);
         Grid.SetColumn(titles, 0);
         Grid.SetColumn(actions, 1);
@@ -1207,7 +1341,7 @@ public sealed class FormBuilder
                     detailsHost.Children.Add(new Border
                     {
                         Padding = new Thickness(0, 6, 0, 0),
-                        Child = BuildGroups(item, spec, depth + 1),
+                        Child = BuildGroups(item, spec, depth + 1, itemPath),
                     });
                 }
                 catch (Exception ex)
@@ -1242,6 +1376,13 @@ public sealed class FormBuilder
             var sub = ItemSubtitle(item);
             subtitle.Text = sub;
             subtitle.IsVisible = sub.Length > 0;
+        });
+        SubscribeRestartDiff(border, () =>
+        {
+            var modified = IsPathModified(itemPath);
+            modBadge.IsVisible = modified;
+            border.BorderBrush = new SolidColorBrush(modified ? Color.Parse("#F59E0B") : UiKit.BorderColor);
+            border.BorderThickness = modified ? new Thickness(3, 1, 1, 1) : new Thickness(1);
         });
         return border;
     }
@@ -1393,7 +1534,7 @@ public sealed class FormBuilder
     // Rule set declarations (router.domainSets / prefixSets)
     // -----------------------------------------------------------------------
 
-    private Control BuildCustomSets(CfgObject model, string kind)
+    private Control BuildCustomSets(CfgObject model, string kind, string fieldPath)
     {
         var router = model as RouterConfig;
         if (router is null)
@@ -1413,7 +1554,8 @@ public sealed class FormBuilder
                 var set = list[i] as CfgObject;
                 if (set is null)
                     continue;
-                items.Children.Add(BuildSetRow(router, list, set, kind, Rebuild, isNotifying));
+                var itemPath = string.IsNullOrEmpty(fieldPath) ? "" : $"{fieldPath}[{i.ToString(CultureInfo.InvariantCulture)}]";
+                items.Children.Add(BuildSetRow(router, list, set, kind, itemPath, Rebuild, isNotifying));
             }
         }
 
@@ -1448,7 +1590,7 @@ public sealed class FormBuilder
         return container;
     }
 
-    private Control BuildSetRow(RouterConfig router, IList list, CfgObject set, string kind, Action rebuild, bool isNotifying)
+    private Control BuildSetRow(RouterConfig router, IList list, CfgObject set, string kind, string itemPath, Action rebuild, bool isNotifying)
     {
         var nameBox = new TextBox { Text = GetName(set), Classes = { "field" } };
         var pathBox = new TextBox { Text = GetPath(set), Classes = { "field" } };
@@ -1460,7 +1602,10 @@ public sealed class FormBuilder
         {
             if (updating)
                 return;
-            nameProp.SetValue(set, nameBox.Text ?? "");
+            var next = nameBox.Text ?? "";
+            if (next == GetName(set))
+                return;
+            nameProp.SetValue(set, next);
             router.RaiseAnyChanged();
             ChoiceHub.Notify();
         };
@@ -1468,7 +1613,10 @@ public sealed class FormBuilder
         {
             if (updating)
                 return;
-            pathProp.SetValue(set, pathBox.Text ?? "");
+            var next = pathBox.Text ?? "";
+            if (next == GetPath(set))
+                return;
+            pathProp.SetValue(set, next);
             router.RaiseAnyChanged();
             ChoiceHub.Notify();
         };
@@ -1478,16 +1626,24 @@ public sealed class FormBuilder
         library.ItemsSource = libs;
         var currentPath = pathBox.Text ?? "";
         var matched = libs.FirstOrDefault(i => string.Equals((string?)i.Tag, currentPath, StringComparison.OrdinalIgnoreCase));
+        var lastLibrarySelection = matched;
+        updating = true;
         if (matched is not null)
             library.SelectedItem = matched;
+        updating = false;
         library.PlaceholderText = Loc.T("rules.catalog");
         library.SelectionChanged += (_, _) =>
         {
-            var item = library.SelectedItem as ComboBoxItem;
-            if (item is null)
+            if (updating)
                 return;
+            var item = library.SelectedItem as ComboBoxItem;
+            if (item is null || ReferenceEquals(item, lastLibrarySelection))
+                return;
+            lastLibrarySelection = item;
             var name = item.Content?.ToString() ?? "";
             var path = (string?)item.Tag ?? "";
+            if (name == GetName(set) && path == GetPath(set))
+                return;
             updating = true;
             nameBox.Text = name;
             pathBox.Text = path;
@@ -1559,10 +1715,14 @@ public sealed class FormBuilder
                 .Select(v => new ComboBoxItem { Content = Loc.Choice("domainSetType", v), Tag = v })
                 .ToList();
             typeCombo.ItemsSource = typeItems;
+            updating = true;
             typeCombo.SelectedItem = typeItems.FirstOrDefault(i => (string)i.Tag! == domainSet.Type) ?? typeItems[0];
+            updating = false;
             typeCombo.SelectionChanged += (_, _) =>
             {
-                if (typeCombo.SelectedItem is ComboBoxItem item && item.Tag is string t)
+                if (updating)
+                    return;
+                if (typeCombo.SelectedItem is ComboBoxItem item && item.Tag is string t && domainSet.Type != t)
                 {
                     domainSet.Type = t;
                     router.RaiseAnyChanged();
@@ -1586,7 +1746,29 @@ public sealed class FormBuilder
         second.Children.Add(pathBox);
         second.Children.Add(browse);
 
-        return UiKit.Stack(5, first, second, UiKit.Separator());
+        var rowStack = UiKit.Stack(5, first, second, UiKit.Separator());
+        var rowWrap = new Border { Child = rowStack };
+        SubscribeRestartDiff(rowWrap, () =>
+        {
+            var modified = IsPathModified(itemPath);
+            if (modified)
+            {
+                rowWrap.BorderBrush = new SolidColorBrush(Color.Parse("#F59E0B"));
+                rowWrap.BorderThickness = new Thickness(3, 0, 0, 0);
+                rowWrap.Background = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#2B2312") : Color.Parse("#FFFBEB"));
+                rowWrap.CornerRadius = new CornerRadius(6);
+                rowWrap.Padding = new Thickness(8, 5, 6, 2);
+            }
+            else
+            {
+                rowWrap.BorderBrush = null;
+                rowWrap.BorderThickness = new Thickness(0);
+                rowWrap.Background = null;
+                rowWrap.CornerRadius = new CornerRadius(0);
+                rowWrap.Padding = new Thickness(0);
+            }
+        });
+        return rowWrap;
     }
 
     private static string GetName(CfgObject set) => set.GetType().GetProperty("Name")?.GetValue(set) as string ?? "";

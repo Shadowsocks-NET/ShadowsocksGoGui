@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
+using ShadowsocksGoGui.Models;
 using ShadowsocksGoGui.Services;
+using ShadowsocksGoGui.Ui;
 using Xunit;
 
 namespace ShadowsocksGoGui.Tests;
@@ -114,6 +116,78 @@ public class FeatureTests
         Assert.False(CoreLogFilter.Matches(info, CoreLogFilterMode.WarnAndError, "dns"));
         Assert.True(CoreLogFilter.Matches(info, CoreLogFilterMode.All, "ok"));
         Assert.False(CoreLogFilter.Matches(info, CoreLogFilterMode.All, "timeout"));
+    }
+
+    [Fact]
+    public void RunningConfigSnapshot_OnlyFlagsActualDivergence()
+    {
+        var cfg = new ConfigFile();
+        cfg.Router.DomainSets.Add(new DomainSetConfig { Name = "cn", Path = "rules/domains/cn.txt", Type = "text" });
+        var snapshot = ConfigJson.Serialize(cfg);
+
+        // Unchanged config must not report divergence (regression: opening ProfilesPage triggered spurious save).
+        Assert.False(AppHost.HasConfigDiverged(snapshot, cfg));
+
+        // Real modification reports divergence.
+        cfg.Router.DomainSets[0].Type = "gob";
+        Assert.True(AppHost.HasConfigDiverged(snapshot, cfg));
+
+        // Reverting back to the running state clears divergence.
+        cfg.Router.DomainSets[0].Type = "text";
+        Assert.False(AppHost.HasConfigDiverged(snapshot, cfg));
+    }
+
+    [Fact]
+    public void ConfigDiff_DetectsNamedPathsRedactsSecretsAndMatchesDescendants()
+    {
+        const string before = """
+            {
+              "servers": [
+                { "name": "http-in", "mtu": 1500, "psk": "old-secret-key" }
+              ],
+              "api": { "enabled": true, "secretPath": "/old-token" }
+            }
+            """;
+        const string after = """
+            {
+              "servers": [
+                { "name": "http-in", "mtu": 1400, "psk": "new-secret-key" }
+              ],
+              "api": { "enabled": true, "secretPath": "/new-token", "listen": "127.0.0.1:40000" }
+            }
+            """;
+
+        var diffs = ConfigDiff.Compute(before, after);
+        Assert.Equal(4, diffs.Count);
+
+        var mtu = Assert.Single(diffs, d => d.Path == "servers[0].mtu");
+        Assert.Equal("servers[http-in].mtu", mtu.DisplayPath);
+        Assert.Equal(ConfigDiffKind.Changed, mtu.Kind);
+        Assert.Equal("1500", mtu.Before);
+        Assert.Equal("1400", mtu.After);
+
+        var psk = Assert.Single(diffs, d => d.Path == "servers[0].psk");
+        Assert.Equal("••••••", psk.Before);
+        Assert.Equal("••••••", psk.After);
+
+        var secretPath = Assert.Single(diffs, d => d.Path == "api.secretPath");
+        Assert.Equal("••••••", secretPath.Before);
+        Assert.Equal("••••••", secretPath.After);
+
+        var listen = Assert.Single(diffs, d => d.Path == "api.listen");
+        Assert.Equal(ConfigDiffKind.Added, listen.Kind);
+        Assert.Null(listen.Before);
+        Assert.Equal("127.0.0.1:40000", listen.After);
+
+        var paths = new System.Collections.Generic.HashSet<string>(diffs.Select(d => d.Path));
+        Assert.True(ConfigDiff.MatchesPathOrDescendant(paths, "servers[0]"));
+        Assert.True(ConfigDiff.MatchesPathOrDescendant(paths, "servers[0].mtu"));
+        Assert.True(ConfigDiff.MatchesPathOrDescendant(paths, "api"));
+        Assert.False(ConfigDiff.MatchesPathOrDescendant(paths, "servers[1]"));
+        Assert.False(ConfigDiff.MatchesPathOrDescendant(paths, "api.secret"));
+
+        var summary = ConfigDiff.FormatSummary(diffs, (c, l) => $"{c}: {l}", extra => $"+{extra}", maxInline: 2);
+        Assert.Equal("4: servers[http-in].mtu, servers[http-in].psk +2", summary);
     }
 
     private static ProcessStartInfo CreateDelayedExitStartInfo(int delayMs, int exitCode)
