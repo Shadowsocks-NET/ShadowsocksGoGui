@@ -9,6 +9,14 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.6.2 更新
+
+- **修复 `shadowsocks-go` 核心日志级别识别**：适配 `shadowsocks-go` v1.15.x `-zapConf console-nocolor` 的空格分隔 `WARN`/`ERROR`/`FATAL`/`INFO`/`DEBUG` 格式（同时兼容 `console-notime` 及新版 `tslog`/`slog` 格式），在不改动核心日志输出格式的前提下修复首页日志警告/错误着色与级别筛选。
+- **新增核心日志简易排查提示**：
+  - 对照 `shadowsocks-go` 核心真实输出日志内置中英双语提示，覆盖 DNS 超时/失败、SS-2022 系统时间偏差超过 30 秒、密钥/uPSK/重放校验失败、路由拒绝、出站/入站连接异常、UDP/MTU 超限以及启动端口占用/配置/规则集加载失败等常见场景。
+  - 概览页日志区新增可忽略的顶部「最近异常提示条」（带出现次数统计）、命中行的行内轻提示与悬停说明（不影响原始脱敏日志复制），且过滤框支持按提示关键词检索。
+  - 核心启动秒退时自动扫描末尾错误输出并在状态栏直接带出原因提示。
+
 ## v1.6.1 更新
 
 - **修复打开配置页误报「配置已修改」的问题**：修复 `FormBuilder` 规则集下拉框和文本框在首次渲染时无条件触发变更事件导致自动保存并弹出重启提示条的问题；同时引入运行中配置 JSON 快照比对，无实质改动的保存/同步或改完恢复原值都不会再误报。
@@ -85,10 +93,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.6.1-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.6.2-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.6.1 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.6.2 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`

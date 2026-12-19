@@ -6,6 +6,14 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.6.2
+
+- **Fixed `shadowsocks-go` log level classification**: updated `CoreLogFilter` to match `shadowsocks-go` v1.15.x `-zapConf console-nocolor` space-separated `WARN`/`ERROR`/`FATAL`/`INFO`/`DEBUG` output (as well as `console-notime` and upcoming `tslog`/`slog` formats), fixing missing warning/error coloring and level filtering without changing the core's output format.
+- **Built-in diagnostic hints for core logs**:
+  - Added bilingual (`zh-Hans` / `en`) troubleshooting hints based on real `shadowsocks-go` log output covering DNS timeouts/failures, SS-2022 clock skew (>30 s), PSK/uPSK/replay errors, route rejections, outbound/inbound connection errors, UDP/MTU limits, and startup port/config/rule-set errors.
+  - Home now displays a dismissible recent-issue summary banner with occurrence counts above the log list, subtle inline hints & tooltips per matched log line (preserving raw redacted log copy), and keyword search across hint text.
+  - Immediate core startup exits now surface the matched failure hint directly in the status message.
+
 ## What's new in v1.6.1
 
 - **Fixed false-positive "modified" banner on opening Profiles**: guarded `FormBuilder` rule-set row dropdowns and text editors against initial Avalonia attach events, and added JSON snapshot comparison against the running core so opening a profile, running a no-op rule-set sync, or reverting an edit back to its original value never triggers a false save or restart prompt.
@@ -82,10 +90,10 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained single-file build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.6.1-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
+`ShadowsocksGoGui-v1.6.2-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
-v1.6.1 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
+v1.6.2 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
 
 - Windows / Linux / macOS: `.tar.zst`
 - Checksums: `SHA256SUMS.txt`
