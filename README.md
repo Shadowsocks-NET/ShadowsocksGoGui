@@ -6,6 +6,14 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.6.0
+
+- **Core crash auto-restart watchdog**: optional automatic restart with exponential backoff when the `ss-go` core exits unexpectedly, with a reset window for stable runs, a retry cap to avoid crash loops, and an in-app unexpected-exit alert banner.
+- **Pending-restart banner for active profile edits**: editing and saving the currently running active profile now displays a clear "Restart core to apply changes" banner on both Home and Profiles pages with a one-click restart action.
+- **Custom Windows system proxy bypass & one-click reset**: configure a custom `ProxyOverride` bypass list in Settings (with sensible defaults for loopback and private subnets) and use the new **Reset system proxy now** button to clear stale proxy settings at any time.
+- **Enhanced Home log viewer**: filter core logs by keyword and severity level (`debug` / `info` / `warn` / `error`), pause/resume auto-scroll with a paused-line counter, and browse logs in a virtualized color-coded selectable list.
+- **Bug fixes, security & performance hardening**: fixed core lifecycle, process-tree cleanup, single-instance IPC race, atomic file writes, Windows reserved-name path validation, strict IP/CIDR/PSK validation, DPAPI subscription fail-closed error handling, HTTP timeout/retry and TLS handling, and UI disposal/re-entrancy issues; reduced allocations and UI thread overhead across log redaction, stats polling, and form rendering.
+
 ## What's new in v1.5.2
 
 - Fixed "Check for updates" failing with `GitHub API request failed` since v1.5.0: when the core is stopped (or the profile has no usable HTTP listener), GUI requests now fall back to the Windows system proxy instead of ignoring it and connecting directly. Updates work again on networks where GitHub is reachable only through a system proxy (corporate/LAN proxy or another local proxy client).
@@ -67,10 +75,10 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained single-file build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.5.2-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
+`ShadowsocksGoGui-v1.6.0-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
-v1.5.2 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
+v1.6.0 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
 
 - Windows / Linux / macOS: `.tar.zst`
 - Checksums: `SHA256SUMS.txt`

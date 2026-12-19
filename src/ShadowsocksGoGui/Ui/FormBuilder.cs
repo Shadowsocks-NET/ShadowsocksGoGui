@@ -31,6 +31,7 @@ namespace ShadowsocksGoGui.Ui;
 public sealed class FormBuilder
 {
     private readonly bool _inlineHelp;
+    private readonly List<Action> _unsubscribers = new();
 
     /// <summary>
     /// Profile currently rendered by this builder. Editors can be opened for an inactive profile,
@@ -41,6 +42,82 @@ public sealed class FormBuilder
     public FormBuilder(bool inlineHelp)
     {
         _inlineHelp = inlineHelp;
+    }
+
+    /// <summary>Detaches every model, collection and ChoiceHub listener created by this builder.</summary>
+    public void ClearSubscriptions()
+    {
+        for (var i = _unsubscribers.Count - 1; i >= 0; i--)
+        {
+            try { _unsubscribers[i](); }
+            catch { }
+        }
+        _unsubscribers.Clear();
+    }
+
+    private void SubscribePropertyChanged(Control owner, INotifyPropertyChanged model, PropertyChangedEventHandler handler)
+    {
+        var subscribed = true;
+        model.PropertyChanged += handler;
+        void Detach()
+        {
+            if (!subscribed)
+                return;
+            subscribed = false;
+            model.PropertyChanged -= handler;
+        }
+        owner.AttachedToVisualTree += (_, _) =>
+        {
+            if (subscribed)
+                return;
+            subscribed = true;
+            model.PropertyChanged += handler;
+        };
+        owner.DetachedFromVisualTree += (_, _) => Detach();
+        _unsubscribers.Add(Detach);
+    }
+
+    private void SubscribeCollectionChanged(Control owner, INotifyCollectionChanged collection, NotifyCollectionChangedEventHandler handler)
+    {
+        var subscribed = true;
+        collection.CollectionChanged += handler;
+        void Detach()
+        {
+            if (!subscribed)
+                return;
+            subscribed = false;
+            collection.CollectionChanged -= handler;
+        }
+        owner.AttachedToVisualTree += (_, _) =>
+        {
+            if (subscribed)
+                return;
+            subscribed = true;
+            collection.CollectionChanged += handler;
+        };
+        owner.DetachedFromVisualTree += (_, _) => Detach();
+        _unsubscribers.Add(Detach);
+    }
+
+    private void SubscribeChoiceHub(Control owner, EventHandler handler)
+    {
+        var subscribed = false;
+        void Detach()
+        {
+            if (!subscribed)
+                return;
+            subscribed = false;
+            ChoiceHub.Changed -= handler;
+        }
+        owner.AttachedToVisualTree += (_, _) =>
+        {
+            if (subscribed)
+                return;
+            subscribed = true;
+            ChoiceHub.Changed += handler;
+        };
+        owner.DetachedFromVisualTree += (_, _) => Detach();
+        _unsubscribers.Add(Detach);
     }
 
     // -----------------------------------------------------------------------
@@ -68,7 +145,7 @@ public sealed class FormBuilder
             }
         }
         Sync();
-        model.PropertyChanged += (_, _) => Sync();
+        SubscribePropertyChanged(host, model, (_, _) => Sync());
         return host;
     }
 
@@ -235,7 +312,7 @@ public sealed class FormBuilder
                 return;
             property.SetValue(model, box.Text ?? "");
         };
-        model.PropertyChanged += (_, e) =>
+        SubscribePropertyChanged(box, model, (_, e) =>
         {
             if (e.PropertyName != property.Name)
                 return;
@@ -245,7 +322,7 @@ public sealed class FormBuilder
             updating = true;
             box.Text = value;
             updating = false;
-        };
+        });
         return box;
     }
 
@@ -274,7 +351,7 @@ public sealed class FormBuilder
             if (!updating)
                 property.SetValue(model, box.Text ?? "");
         };
-        model.PropertyChanged += (_, e) =>
+        SubscribePropertyChanged(box, model, (_, e) =>
         {
             if (e.PropertyName != property.Name)
                 return;
@@ -284,7 +361,7 @@ public sealed class FormBuilder
             updating = true;
             box.Text = value;
             updating = false;
-        };
+        });
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         Grid.SetColumn(box, 0);
@@ -297,7 +374,8 @@ public sealed class FormBuilder
 
     private Control BuildInteger(CfgObject model, PropertyInfo property, FieldSpec spec)
     {
-        var isUnsigned = property.PropertyType == typeof(ulong);
+        var targetType = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+        var isUnsigned = targetType == typeof(ulong);
         var box = new TextBox
         {
             Text = FormatNumber(property.GetValue(model)),
@@ -311,7 +389,7 @@ public sealed class FormBuilder
             var text = (box.Text ?? "").Trim();
             if (text.Length == 0)
             {
-                property.SetValue(model, isUnsigned ? (object)0UL : 0);
+                property.SetValue(model, Convert.ChangeType(0, targetType, CultureInfo.InvariantCulture));
                 ClearError(box);
                 return;
             }
@@ -323,7 +401,7 @@ public sealed class FormBuilder
                     MarkError(box);
                     return;
                 }
-                if ((spec.Min > 0 && v < (ulong)spec.Min) || (spec.Max > 0 && v > (ulong)spec.Max))
+                if ((spec.Min > 0 && v < (ulong)spec.Min) || (spec.Max < long.MaxValue && spec.Max > 0 && v > (ulong)spec.Max))
                 {
                     MarkError(box);
                     return;
@@ -342,7 +420,15 @@ public sealed class FormBuilder
                     MarkError(box);
                     return;
                 }
-                property.SetValue(model, (int)v);
+                try
+                {
+                    property.SetValue(model, Convert.ChangeType(v, targetType, CultureInfo.InvariantCulture));
+                }
+                catch (OverflowException)
+                {
+                    MarkError(box);
+                    return;
+                }
             }
             ClearError(box);
         }
@@ -352,17 +438,29 @@ public sealed class FormBuilder
             if (!updating)
                 Commit();
         };
-        model.PropertyChanged += (_, e) =>
+        box.LostFocus += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(box.Text))
+            {
+                updating = true;
+                box.Text = FormatNumber(property.GetValue(model));
+                updating = false;
+            }
+        };
+        SubscribePropertyChanged(box, model, (_, e) =>
         {
             if (e.PropertyName != property.Name)
                 return;
             var value = FormatNumber(property.GetValue(model));
+            // Allow clearing the box while focused without immediately forcing "0" back in.
+            if (box.IsFocused && string.IsNullOrWhiteSpace(box.Text) && value == "0")
+                return;
             if (box.Text == value)
                 return;
             updating = true;
             box.Text = value;
             updating = false;
-        };
+        });
         return box;
     }
 
@@ -383,7 +481,7 @@ public sealed class FormBuilder
                 return;
             property.SetValue(model, check.IsChecked == true);
         };
-        model.PropertyChanged += (_, e) =>
+        SubscribePropertyChanged(check, model, (_, e) =>
         {
             if (e.PropertyName != property.Name)
                 return;
@@ -393,7 +491,7 @@ public sealed class FormBuilder
             updating = true;
             check.IsChecked = value;
             updating = false;
-        };
+        });
         return check;
     }
 
@@ -421,7 +519,7 @@ public sealed class FormBuilder
                 MarkError(box);
             }
         };
-        model.PropertyChanged += (_, e) =>
+        SubscribePropertyChanged(box, model, (_, e) =>
         {
             if (e.PropertyName != property.Name)
                 return;
@@ -431,7 +529,7 @@ public sealed class FormBuilder
             updating = true;
             box.Text = value;
             updating = false;
-        };
+        });
         return box;
     }
 
@@ -480,7 +578,7 @@ public sealed class FormBuilder
             property.SetValue(model, (box.Text ?? "").Trim());
             UpdateStatus();
         };
-        model.PropertyChanged += (_, e) =>
+        SubscribePropertyChanged(box, model, (_, e) =>
         {
             if (e.PropertyName != property.Name)
                 return;
@@ -491,7 +589,7 @@ public sealed class FormBuilder
             box.Text = value;
             updating = false;
             UpdateStatus();
-        };
+        });
         UpdateStatus();
         return UiKit.Stack(4, box, status);
     }
@@ -560,7 +658,7 @@ public sealed class FormBuilder
             property.SetValue(model, (box.Text ?? "").Trim());
             UpdateStatus();
         };
-        model.PropertyChanged += (_, e) =>
+        SubscribePropertyChanged(box, model, (_, e) =>
         {
             if (e.PropertyName == property.Name)
             {
@@ -577,7 +675,7 @@ public sealed class FormBuilder
             {
                 UpdateStatus();
             }
-        };
+        });
         UpdateStatus();
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
@@ -609,7 +707,6 @@ public sealed class FormBuilder
             PlaceholderText = "…",
         };
         var updating = false;
-        EventHandler? hubHandler = null;
 
         void Reload()
         {
@@ -634,7 +731,11 @@ public sealed class FormBuilder
 
             var items = values.Select(v => new ComboBoxItem
             {
-                Content = v.Length == 0 ? Loc.T("ui.defaultOption") : ChoiceHub.Display(v),
+                Content = v.Length == 0
+                    ? Loc.T("ui.defaultOption")
+                    : spec.OptionsScope.Length > 0
+                        ? Loc.Choice(spec.OptionsScope, v)
+                        : ChoiceHub.Display(v),
                 Tag = v,
             }).ToList();
 
@@ -658,26 +759,14 @@ public sealed class FormBuilder
             property.SetValue(model, value);
             ChoiceHub.Notify();
         };
-        model.PropertyChanged += (_, e) =>
+        SubscribePropertyChanged(combo, model, (_, e) =>
         {
             if (e.PropertyName == property.Name)
                 Reload();
-        };
+        });
 
         if (spec.OptionsSource.Length > 0)
-        {
-            hubHandler = (_, _) => Reload();
-            combo.AttachedToVisualTree += (_, _) =>
-            {
-                if (hubHandler is not null)
-                    ChoiceHub.Changed += hubHandler;
-            };
-            combo.DetachedFromVisualTree += (_, _) =>
-            {
-                if (hubHandler is not null)
-                    ChoiceHub.Changed -= hubHandler;
-            };
-        }
+            SubscribeChoiceHub(combo, (_, _) => Reload());
         return combo;
     }
 
@@ -752,7 +841,7 @@ public sealed class FormBuilder
             if (!updating)
                 property.SetValue(model, box.Text ?? "");
         };
-        model.PropertyChanged += (_, e) =>
+        SubscribePropertyChanged(box, model, (_, e) =>
         {
             if (e.PropertyName != property.Name)
                 return;
@@ -762,7 +851,7 @@ public sealed class FormBuilder
             updating = true;
             box.Text = value;
             updating = false;
-        };
+        });
 
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         Grid.SetColumn(box, 0);
@@ -809,6 +898,24 @@ public sealed class FormBuilder
         }
         inputRow.Children.Add(add);
 
+        var isNotifying = list is INotifyCollectionChanged;
+
+        void RefreshPicker()
+        {
+            if (picker is null)
+                return;
+            IEnumerable<string> raw = spec.OptionsSource == "libraryDomainSets"
+                ? ChoiceHub.Get("declaredDomainSets", Context)
+                    .Concat(ChoiceHub.Get("libraryDomainSets", Context))
+                    .Distinct(StringComparer.Ordinal)
+                : ChoiceHub.Get(spec.OptionsSource, Context);
+            var values = raw
+                .Where(v => !list.Cast<object?>().Any(x => x?.ToString() == v))
+                .ToList();
+            picker.ItemsSource = values.Select(v => new ComboBoxItem { Content = ChoiceHub.Display(v), Tag = v }).ToList();
+            picker.SelectedIndex = values.Count > 0 ? 0 : -1;
+        }
+
         void Rebuild()
         {
             chips.Children.Clear();
@@ -827,23 +934,17 @@ public sealed class FormBuilder
                     {
                         list.Remove(item);
                         model.RaiseAnyChanged();
-                        Rebuild();
+                        if (!isNotifying)
+                            Rebuild();
                         ChoiceHub.Notify();
                     });
                     chips.Children.Add(chip);
                 }
             }
-            if (picker is not null)
-            {
-                var values = ChoiceHub.Get(spec.OptionsSource, Context)
-                    .Where(v => !list.Cast<object?>().Any(x => x?.ToString() == v))
-                    .ToList();
-                picker.ItemsSource = values.Select(v => new ComboBoxItem { Content = ChoiceHub.Display(v), Tag = v }).ToList();
-                picker.SelectedIndex = values.Count > 0 ? 0 : -1;
-            }
+            RefreshPicker();
         }
 
-        async void AddValue()
+        void AddValue()
         {
             string? value = null;
             if (picker is not null)
@@ -861,7 +962,8 @@ public sealed class FormBuilder
             var kind = spec.Kind;
             if (kind == FieldKind.IntList || kind == FieldKind.PortList)
             {
-                if (!int.TryParse(value, out var number) || number < 0 || (kind == FieldKind.PortList && number > 65535))
+                if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ||
+                    number < 0 || (kind == FieldKind.PortList && number > 65535))
                 {
                     MarkError(input);
                     return;
@@ -873,7 +975,7 @@ public sealed class FormBuilder
             }
             else if (kind == FieldKind.PrefixList)
             {
-                if (!IsPrefix(value))
+                if (!ConfigValidator.IsPrefix(value))
                 {
                     MarkError(input);
                     return;
@@ -895,7 +997,8 @@ public sealed class FormBuilder
             if (picker is null)
                 input.Text = "";
             model.RaiseAnyChanged();
-            Rebuild();
+            if (!isNotifying)
+                Rebuild();
             ChoiceHub.Notify();
         }
 
@@ -910,7 +1013,9 @@ public sealed class FormBuilder
         host.Children.Add(inputRow);
 
         if (list is INotifyCollectionChanged incc)
-            incc.CollectionChanged += (_, _) => Rebuild();
+            SubscribeCollectionChanged(host, incc, (_, _) => Rebuild());
+        if (picker is not null)
+            SubscribeChoiceHub(picker, (_, _) => RefreshPicker());
         Rebuild();
         return host;
     }
@@ -922,22 +1027,8 @@ public sealed class FormBuilder
             FieldKind.PrefixList => "1.1.1.1/32",
             FieldKind.PortList => "443",
             FieldKind.SecretList => "base64…",
-            _ => "example.com",
+            _ => spec.OptionsSource == "files" ? "/path/to/ca.pem" : "example.com",
         };
-
-    private static bool IsPrefix(string value)
-    {
-        var slash = value.IndexOf('/');
-        var addrText = slash >= 0 ? value[..slash] : value;
-        if (!IPAddress.TryParse(addrText, out var addr))
-            return false;
-        if (slash < 0)
-            return true;
-        if (!int.TryParse(value[(slash + 1)..], out var bits))
-            return false;
-        var max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
-        return bits >= 0 && bits <= max;
-    }
 
     private void AutoDeclareDomainSet(string name)
     {
@@ -984,6 +1075,9 @@ public sealed class FormBuilder
         };
         header.Children.Add(add);
 
+        var isNotifying = list is INotifyCollectionChanged;
+        var suppressCollectionRebuild = false;
+
         void Rebuild()
         {
             itemsHost.Children.Clear();
@@ -999,7 +1093,8 @@ public sealed class FormBuilder
                     continue;
                 var itemSpecKey = spec.ObjectType ?? item.GetType().Name;
                 var itemSpec = Schema.ForKey(itemSpecKey);
-                var card = BuildItemCard(model, list, item, itemSpec, i, depth, Rebuild);
+                var card = BuildItemCard(model, list, item, itemSpec, i, depth, Rebuild, isNotifying,
+                    suppress => suppressCollectionRebuild = suppress);
                 itemsHost.Children.Add(card);
             }
         }
@@ -1012,59 +1107,84 @@ public sealed class FormBuilder
             ApplyDefaults(item, list);
             list.Add(item);
             model.RaiseAnyChanged();
-            Rebuild();
+            if (!isNotifying)
+                Rebuild();
             ChoiceHub.Notify();
         }
 
         add.Click += (_, _) => AddItem();
         Rebuild();
 
+        var container = UiKit.Stack(8, header, itemsHost);
         if (list is INotifyCollectionChanged incc)
-            incc.CollectionChanged += (_, _) => Rebuild();
+        {
+            SubscribeCollectionChanged(container, incc, (_, _) =>
+            {
+                if (!suppressCollectionRebuild)
+                    Rebuild();
+            });
+        }
 
-        return UiKit.Stack(8, header, itemsHost);
+        return container;
     }
 
-    private Control BuildItemCard(CfgObject owner, IList list, CfgObject item, TypeSpec spec, int index, int depth, Action rebuild)
+    private Control BuildItemCard(
+        CfgObject owner,
+        IList list,
+        CfgObject item,
+        TypeSpec spec,
+        int index,
+        int depth,
+        Action rebuild,
+        bool isNotifying,
+        Action<bool> setSuppress)
     {
         var title = UiKit.Text(ItemTitle(item, index), null, size: 13);
         title.FontWeight = FontWeight.SemiBold;
-        var subtitle = UiKit.Text(ItemSubtitle(item), "caption");
-        subtitle.IsVisible = ItemSubtitle(item).Length > 0;
+        var initialSub = ItemSubtitle(item);
+        var subtitle = UiKit.Text(initialSub, "caption");
+        subtitle.IsVisible = initialSub.Length > 0;
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         if (spec.Key == "route")
         {
             var up = new Button { Content = "↑", Classes = { "link" } };
             up.IsEnabled = index > 0;
-            up.Click += (_, _) => Move(list, index, index - 1, owner, rebuild);
+            up.Click += (_, _) => Move(list, index, index - 1, owner, rebuild, setSuppress);
             var down = new Button { Content = "↓", Classes = { "link" } };
             down.IsEnabled = index < list.Count - 1;
-            down.Click += (_, _) => Move(list, index, index + 1, owner, rebuild);
+            down.Click += (_, _) => Move(list, index, index + 1, owner, rebuild, setSuppress);
             actions.Children.Add(up);
             actions.Children.Add(down);
         }
         var remove = new Button { Content = Loc.T("ui.remove"), Classes = { "dangerLink" } };
         remove.Click += async (_, _) =>
         {
-            var top = TopLevel.GetTopLevel(remove);
-            if (AppHost.Settings.ConfirmDestructiveActions && top is Window win)
+            try
             {
-                if (!await Dialogs.ConfirmAsync(win, Loc.T("ui.confirmDeleteTitle"), Loc.T("ui.removeItem")))
-                    return;
+                var top = TopLevel.GetTopLevel(remove);
+                if (AppHost.Settings.ConfirmDestructiveActions && top is Window win)
+                {
+                    if (!await Dialogs.ConfirmAsync(win, Loc.T("ui.confirmDeleteTitle"), Loc.T("ui.removeItem")))
+                        return;
+                }
+                list.Remove(item);
+                owner.RaiseAnyChanged();
+                if (!isNotifying)
+                    rebuild();
+                ChoiceHub.Notify();
             }
-            list.Remove(item);
-            owner.RaiseAnyChanged();
-            rebuild();
-            ChoiceHub.Notify();
+            catch (Exception ex)
+            {
+                Diag.Exception("FormBuilder.RemoveItem", ex);
+            }
         };
         actions.Children.Add(remove);
 
         var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var titles = new StackPanel { Spacing = 2 };
         titles.Children.Add(title);
-        if (subtitle.IsVisible)
-            titles.Children.Add(subtitle);
+        titles.Children.Add(subtitle);
         Grid.SetColumn(titles, 0);
         Grid.SetColumn(actions, 1);
         head.Children.Add(titles);
@@ -1106,14 +1226,6 @@ public sealed class FormBuilder
         content.Children.Add(toggle);
         content.Children.Add(detailsHost);
 
-        item.PropertyChanged += (_, _) =>
-        {
-            title.Text = ItemTitle(item, index);
-            var sub = ItemSubtitle(item);
-            subtitle.Text = sub;
-            subtitle.IsVisible = sub.Length > 0;
-        };
-
         var border = new Border
         {
             Child = content,
@@ -1124,16 +1236,31 @@ public sealed class FormBuilder
             BorderBrush = new SolidColorBrush(UiKit.BorderColor),
             BorderThickness = new Thickness(1),
         };
+        SubscribePropertyChanged(border, item, (_, _) =>
+        {
+            title.Text = ItemTitle(item, index);
+            var sub = ItemSubtitle(item);
+            subtitle.Text = sub;
+            subtitle.IsVisible = sub.Length > 0;
+        });
         return border;
     }
 
-    private static void Move(IList list, int from, int to, CfgObject owner, Action rebuild)
+    private static void Move(IList list, int from, int to, CfgObject owner, Action rebuild, Action<bool> setSuppress)
     {
         if (to < 0 || to >= list.Count)
             return;
-        var item = list[from];
-        list.RemoveAt(from);
-        list.Insert(to, item);
+        setSuppress(true);
+        try
+        {
+            var item = list[from];
+            list.RemoveAt(from);
+            list.Insert(to, item);
+        }
+        finally
+        {
+            setSuppress(false);
+        }
         owner.RaiseAnyChanged();
         rebuild();
     }
@@ -1273,6 +1400,7 @@ public sealed class FormBuilder
             return UiKit.Text("(router only)", "caption");
 
         var list = kind == "domain" ? (IList)router.DomainSets : router.PrefixSets;
+        var isNotifying = list is INotifyCollectionChanged;
         var items = new StackPanel { Spacing = 0 };
 
         void Rebuild()
@@ -1285,7 +1413,7 @@ public sealed class FormBuilder
                 var set = list[i] as CfgObject;
                 if (set is null)
                     continue;
-                items.Children.Add(BuildSetRow(router, list, set, kind, Rebuild));
+                items.Children.Add(BuildSetRow(router, list, set, kind, Rebuild, isNotifying));
             }
         }
 
@@ -1307,38 +1435,45 @@ public sealed class FormBuilder
                 list.Add(new PrefixSetConfig { Name = name, Path = available?.Path ?? "" });
             }
             router.RaiseAnyChanged();
-            Rebuild();
+            if (!isNotifying)
+                Rebuild();
             ChoiceHub.Notify();
         };
 
         Rebuild();
+        var container = UiKit.Stack(8, items, UiKit.Row(8, add));
         if (list is INotifyCollectionChanged incc)
-            incc.CollectionChanged += (_, _) => Rebuild();
+            SubscribeCollectionChanged(container, incc, (_, _) => Rebuild());
 
-        return UiKit.Stack(8, items, UiKit.Row(8, add));
+        return container;
     }
 
-    private Control BuildSetRow(RouterConfig router, IList list, CfgObject set, string kind, Action rebuild)
+    private Control BuildSetRow(RouterConfig router, IList list, CfgObject set, string kind, Action rebuild, bool isNotifying)
     {
         var nameBox = new TextBox { Text = GetName(set), Classes = { "field" } };
         var pathBox = new TextBox { Text = GetPath(set), Classes = { "field" } };
         var nameProp = set.GetType().GetProperty("Name")!;
         var pathProp = set.GetType().GetProperty("Path")!;
+        var updating = false;
 
         nameBox.TextChanged += (_, _) =>
         {
+            if (updating)
+                return;
             nameProp.SetValue(set, nameBox.Text ?? "");
             router.RaiseAnyChanged();
             ChoiceHub.Notify();
         };
         pathBox.TextChanged += (_, _) =>
         {
+            if (updating)
+                return;
             pathProp.SetValue(set, pathBox.Text ?? "");
             router.RaiseAnyChanged();
             ChoiceHub.Notify();
         };
 
-        var library = new ComboBox { Classes = { "field" }, MinWidth = 160 };
+        var library = new ComboBox { Classes = { "field" }, MinWidth = 140 };
         var libs = RuleSetService.ForKind(kind).Select(s => new ComboBoxItem { Content = s.Name, Tag = s.Path }).ToList();
         library.ItemsSource = libs;
         var currentPath = pathBox.Text ?? "";
@@ -1353,8 +1488,10 @@ public sealed class FormBuilder
                 return;
             var name = item.Content?.ToString() ?? "";
             var path = (string?)item.Tag ?? "";
+            updating = true;
             nameBox.Text = name;
             pathBox.Text = path;
+            updating = false;
             nameProp.SetValue(set, name);
             pathProp.SetValue(set, path);
             router.RaiseAnyChanged();
@@ -1364,41 +1501,82 @@ public sealed class FormBuilder
         var browse = new Button { Content = "…", Classes = { "ghost" } };
         browse.Click += async (_, _) =>
         {
-            var top = TopLevel.GetTopLevel(browse);
-            if (top?.StorageProvider is null)
-                return;
-            var result = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            try
             {
-                Title = Loc.T("ui.browseFile"),
-                AllowMultiple = false,
-            });
-            if (result.Count > 0)
-                pathBox.Text = result[0].TryGetLocalPath() ?? result[0].Path.ToString();
+                var top = TopLevel.GetTopLevel(browse);
+                if (top?.StorageProvider is null)
+                    return;
+                var result = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = Loc.T("ui.browseFile"),
+                    AllowMultiple = false,
+                });
+                if (result.Count > 0)
+                    pathBox.Text = result[0].TryGetLocalPath() ?? result[0].Path.ToString();
+            }
+            catch (Exception ex)
+            {
+                Diag.Exception("FormBuilder.BrowseSetFile", ex);
+            }
         };
 
         var del = new Button { Content = Loc.T("ui.remove"), Classes = { "dangerLink" } };
         del.Click += async (_, _) =>
         {
-            var top = TopLevel.GetTopLevel(del);
-            if (AppHost.Settings.ConfirmDestructiveActions && top is Window win)
+            try
             {
-                if (!await Dialogs.ConfirmAsync(win, Loc.T("ui.confirmDeleteTitle"), Loc.T("ui.removeItem")))
-                    return;
+                var top = TopLevel.GetTopLevel(del);
+                if (AppHost.Settings.ConfirmDestructiveActions && top is Window win)
+                {
+                    if (!await Dialogs.ConfirmAsync(win, Loc.T("ui.confirmDeleteTitle"), Loc.T("ui.removeItem")))
+                        return;
+                }
+                list.Remove(set);
+                router.RaiseAnyChanged();
+                if (!isNotifying)
+                    rebuild();
+                ChoiceHub.Notify();
             }
-            list.Remove(set);
-            router.RaiseAnyChanged();
-            rebuild();
-            ChoiceHub.Notify();
+            catch (Exception ex)
+            {
+                Diag.Exception("FormBuilder.DeleteSet", ex);
+            }
         };
 
-        var first = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,Auto") };
+        var first = set is DomainSetConfig
+            ? new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,Auto,Auto") }
+            : new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,Auto") };
         Grid.SetColumn(nameBox, 0);
         Grid.SetColumn(library, 1);
-        Grid.SetColumn(del, 2);
         library.Margin = new Thickness(6, 0, 0, 0);
-        del.Margin = new Thickness(6, 0, 0, 0);
         first.Children.Add(nameBox);
         first.Children.Add(library);
+
+        if (set is DomainSetConfig domainSet)
+        {
+            var typeCombo = new ComboBox { Classes = { "field" }, MinWidth = 96, Margin = new Thickness(6, 0, 0, 0) };
+            var typeItems = new[] { "", "text", "gob" }
+                .Select(v => new ComboBoxItem { Content = Loc.Choice("domainSetType", v), Tag = v })
+                .ToList();
+            typeCombo.ItemsSource = typeItems;
+            typeCombo.SelectedItem = typeItems.FirstOrDefault(i => (string)i.Tag! == domainSet.Type) ?? typeItems[0];
+            typeCombo.SelectionChanged += (_, _) =>
+            {
+                if (typeCombo.SelectedItem is ComboBoxItem item && item.Tag is string t)
+                {
+                    domainSet.Type = t;
+                    router.RaiseAnyChanged();
+                }
+            };
+            Grid.SetColumn(typeCombo, 2);
+            Grid.SetColumn(del, 3);
+            first.Children.Add(typeCombo);
+        }
+        else
+        {
+            Grid.SetColumn(del, 2);
+        }
+        del.Margin = new Thickness(6, 0, 0, 0);
         first.Children.Add(del);
 
         var second = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };

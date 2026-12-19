@@ -24,18 +24,23 @@ public sealed class CoreLogWriter : IDisposable
 {
     public const string FilePrefix = "ssgo_";
     private const int FlushThreshold = 256;
+    private const int MaxPendingLines = 16384;
+    private static readonly TimeSpan FlushDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ErrorLogInterval = TimeSpan.FromMinutes(5);
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
 
     private readonly string _directory;
     private readonly int _retentionDays;
     private readonly Func<DateTime> _clock;
     private readonly object _gate = new();
+    private readonly object _ioGate = new();
     private readonly Queue<Entry> _pending = new();
     private readonly Timer _timer;
 
     private StreamWriter? _out;
     private StreamWriter? _err;
     private DateOnly _openDate;
+    private bool _timerArmed;
     private bool _disposed;
     private DateTime _lastErrorLog = DateTime.MinValue;
 
@@ -50,7 +55,7 @@ public sealed class CoreLogWriter : IDisposable
         Directory.CreateDirectory(_directory);
         AppPaths.RestrictDirectory(_directory);
         DeleteExpired(DateOnly.FromDateTime(_clock()));
-        _timer = new Timer(_ => Flush(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        _timer = new Timer(_ => Flush(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     public string LogDirectory => _directory;
@@ -71,103 +76,150 @@ public sealed class CoreLogWriter : IDisposable
         if (string.IsNullOrEmpty(line))
             return;
 
-        var flushNow = false;
+        var triggerImmediate = false;
+        var armTimer = false;
         lock (_gate)
         {
             if (_disposed)
                 return;
+            while (_pending.Count >= MaxPendingLines)
+                _pending.Dequeue();
             _pending.Enqueue(new Entry(_clock(), stream, line));
-            flushNow = _pending.Count >= FlushThreshold;
+            if (_pending.Count >= FlushThreshold)
+            {
+                _timerArmed = true;
+                triggerImmediate = true;
+            }
+            else if (!_timerArmed)
+            {
+                _timerArmed = true;
+                armTimer = true;
+            }
         }
 
-        if (flushNow)
-            Flush();
+        if (triggerImmediate)
+        {
+            try { _timer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
+        }
+        else if (armTimer)
+        {
+            try { _timer.Change(FlushDelay, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
+        }
     }
 
     /// <summary>Writes everything queued so far and flushes the open files.</summary>
     public void Flush()
     {
-        Entry[] batch;
-        lock (_gate)
+        lock (_ioGate)
         {
-            if (_disposed)
-                return;
-            if (_pending.Count == 0)
-            {
-                FlushWriters();
-                return;
-            }
-            batch = _pending.ToArray();
-            _pending.Clear();
-        }
-
-        try
-        {
-            foreach (var entry in batch)
-                Write(entry);
-            FlushWriters();
-        }
-        catch (Exception ex)
-        {
-            // A locked or full disk must not take the GUI down; the next flush retries.
+            Entry[] batch;
             lock (_gate)
+            {
+                _timerArmed = false;
+                if (_disposed)
+                    return;
+                if (_pending.Count == 0)
+                {
+                    try { FlushWriters(); } catch (Exception ex) { CloseWriters(); LogErrorOnce(ex); }
+                    return;
+                }
+                batch = _pending.ToArray();
+                _pending.Clear();
+            }
+
+            try
+            {
+                foreach (var entry in batch)
+                    Write(entry);
+                FlushWriters();
+            }
+            catch (Exception ex)
+            {
                 CloseWriters();
-            LogErrorOnce(ex);
+                LogErrorOnce(ex);
+            }
         }
     }
 
     public void Dispose()
     {
-        Entry[] batch;
         lock (_gate)
         {
             if (_disposed)
                 return;
-            batch = _pending.ToArray();
-            _pending.Clear();
             _disposed = true;
+            _timerArmed = false;
         }
 
-        try
-        {
-            foreach (var entry in batch)
-                Write(entry);
-        }
-        catch (Exception ex)
-        {
-            LogErrorOnce(ex);
-        }
-
-        lock (_gate)
-            CloseWriters();
+        try { _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
         _timer.Dispose();
+
+        lock (_ioGate)
+        {
+            Entry[] batch;
+            lock (_gate)
+            {
+                batch = _pending.ToArray();
+                _pending.Clear();
+            }
+
+            try
+            {
+                foreach (var entry in batch)
+                    Write(entry);
+                FlushWriters();
+            }
+            catch (Exception ex)
+            {
+                LogErrorOnce(ex);
+            }
+            finally
+            {
+                CloseWriters();
+            }
+        }
     }
 
     private void Write(in Entry entry)
     {
         var date = DateOnly.FromDateTime(entry.Timestamp);
-        if (date != _openDate || _out is null || _err is null)
-            Open(date);
+        if (date != _openDate)
+        {
+            CloseWriters();
+            _openDate = date;
+            DeleteExpired(date);
+        }
 
-        var writer = entry.Stream == CoreLogStream.StdErr ? _err : _out;
-        writer!.WriteLine(entry.Line);
+        var writer = GetOrCreateWriter(date, entry.Stream);
+        writer.WriteLine(entry.Line);
     }
 
-    private void Open(DateOnly date)
+    private StreamWriter GetOrCreateWriter(DateOnly date, CoreLogStream stream)
     {
-        CloseWriters();
-        var timestamp = date.ToDateTime(TimeOnly.MinValue);
-        _out = CreateWriter(BuildPath(_directory, timestamp, CoreLogStream.StdOut));
-        _err = CreateWriter(BuildPath(_directory, timestamp, CoreLogStream.StdErr));
-        _openDate = date;
-        DeleteExpired(date);
+        if (stream == CoreLogStream.StdErr)
+        {
+            return _err ??= CreateWriter(BuildPath(_directory, date.ToDateTime(TimeOnly.MinValue), CoreLogStream.StdErr));
+        }
+        return _out ??= CreateWriter(BuildPath(_directory, date.ToDateTime(TimeOnly.MinValue), CoreLogStream.StdOut));
     }
 
-    private StreamWriter CreateWriter(string path)
+    private static StreamWriter CreateWriter(string path)
     {
-        var stream = new FileStream(
-            path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 64 * 1024);
-        return new StreamWriter(stream, new UTF8Encoding(false)) { NewLine = "\n" };
+        var created = !File.Exists(path);
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.Append,
+            Access = FileAccess.Write,
+            Share = FileShare.ReadWrite | FileShare.Delete,
+            BufferSize = 64 * 1024,
+        };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        var stream = new FileStream(path, options);
+        if (created)
+            AppPaths.RestrictFile(path);
+        return new StreamWriter(stream, Utf8NoBom) { NewLine = "\n" };
     }
 
     private void FlushWriters()

@@ -29,8 +29,20 @@ public partial class App : Application
                 var window = new MainWindow();
                 desktop.MainWindow = window;
                 desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                SingleInstanceService.ActivationRequested += (_, _) =>
-                    Avalonia.Threading.Dispatcher.UIThread.Post(window.ShowFromTray);
+
+                var closing = false;
+                void OnActivationRequested(object? _, EventArgs __)
+                {
+                    if (closing)
+                        return;
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!closing)
+                            window.ShowFromTray();
+                    });
+                }
+
+                SingleInstanceService.ActivationRequested += OnActivationRequested;
                 SingleInstanceService.StartListening();
                 if ((StartupOptions.StartMinimized || AppHost.Settings.StartMinimized) && window.CanHideToTray)
                 {
@@ -38,16 +50,29 @@ public partial class App : Application
                     window.ShowInTaskbar = false;
                     window.WindowState = WindowState.Minimized;
                 }
-                window.Closed += (_, _) => desktop.Shutdown();
+                desktop.ShutdownRequested += (_, _) =>
+                {
+                    closing = true;
+                    window.PrepareForOsShutdown();
+                };
+                window.Closed += (_, _) =>
+                {
+                    closing = true;
+                    SingleInstanceService.ActivationRequested -= OnActivationRequested;
+                    desktop.Shutdown();
+                };
                 desktop.Exit += (_, _) =>
                 {
+                    closing = true;
+                    SingleInstanceService.ActivationRequested -= OnActivationRequested;
                     // Last chance to persist state. The core was already stopped asynchronously
                     // by MainWindow.ShutdownAsync; never block here, the UI thread is leaving.
+                    try { window.FlushEditorsOnExit(); } catch (Exception ex) { Diag.Exception("App.Exit.FlushEditors", ex); }
                     try { AppHost.SaveCurrent(); } catch (Exception ex) { Diag.Exception("App.Exit.Save", ex); }
-                    AppSettingsStore.Flush();
-                    AppHost.Core.KillIfRunning();
-                    AppHost.Core.FlushFileLog();
-                    SystemProxyService.Disable();
+                    try { AppSettingsStore.Flush(); } catch (Exception ex) { Diag.Exception("App.Exit.Settings", ex); }
+                    try { AppHost.Core.KillIfRunning(); } catch (Exception ex) { Diag.Exception("App.Exit.Kill", ex); }
+                    try { AppHost.Core.Dispose(); } catch (Exception ex) { Diag.Exception("App.Exit.CoreDispose", ex); }
+                    try { SystemProxyService.Disable(); } catch (Exception ex) { Diag.Exception("App.Exit.SystemProxy", ex); }
                 };
                 Diag.Log("App.Initialize: MainWindow created");
             }

@@ -74,18 +74,18 @@ public static class Loc
     {
         if (property.StartsWith("invert", StringComparison.Ordinal) && property.Length > 6)
             return T("l.invertPrefix") + Label(char.ToLowerInvariant(property[6]) + property[7..]);
-        var key = "l." + property;
-        if (Map.ContainsKey(key))
-            return T(key);
+        if (Map.TryGetValue("l." + property, out var tr))
+            return IsChinese ? tr.Zh : tr.En;
         return Humanize(property);
     }
 
     public static string Help(string typeKey, string property)
     {
-        foreach (var key in new[] { $"h.{typeKey}.{property}", $"h.shared.{property}", $"h.{property}" })
+        if (Map.TryGetValue($"h.{typeKey}.{property}", out var tr) ||
+            Map.TryGetValue($"h.shared.{property}", out tr) ||
+            Map.TryGetValue($"h.{property}", out tr))
         {
-            if (Map.TryGetValue(key, out var tr))
-                return IsChinese ? tr.Zh : tr.En;
+            return IsChinese ? tr.Zh : tr.En;
         }
         return "";
     }
@@ -94,10 +94,10 @@ public static class Loc
     {
         if (string.IsNullOrEmpty(value))
             return T("ui.defaultOption");
-        foreach (var key in new[] { $"choice.{scope}.{value}", $"choice.{value}" })
+        if (Map.TryGetValue($"choice.{scope}.{value}", out var tr) ||
+            Map.TryGetValue($"choice.{value}", out tr))
         {
-            if (Map.TryGetValue(key, out var tr))
-                return IsChinese ? tr.Zh : tr.En;
+            return IsChinese ? tr.Zh : tr.En;
         }
         return value;
     }

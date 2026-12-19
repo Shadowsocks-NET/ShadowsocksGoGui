@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -51,9 +52,22 @@ public static class RuleSetService
     /// <summary>Upper bound for a downloaded rule set.</summary>
     private const long MaxRuleSetBytes = 64L * 1024 * 1024;
 
+    private static readonly object Gate = new();
+    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
     private static List<RuleSetInfo> _sets = new();
     private static bool _loaded;
+    private static string _loadError = "";
     public static event EventHandler? Changed;
+
+    public static string LoadError
+    {
+        get { lock (Gate) return _loadError; }
+    }
+
+    public static bool IsReadOnly
+    {
+        get { lock (Gate) return _loadError.Length > 0; }
+    }
 
     public static IReadOnlyList<RulePreset> Catalog { get; } = BuildCatalog();
 
@@ -119,41 +133,76 @@ public static class RuleSetService
         };
     }
 
+    private static void EnsureLoaded()
+    {
+        var needsLoad = false;
+        lock (Gate)
+            needsLoad = !_loaded;
+        if (needsLoad)
+            Reload();
+    }
+
     public static IReadOnlyList<RuleSetInfo> All()
     {
-        if (!_loaded)
-            Reload();
-        return _sets;
+        EnsureLoaded();
+        lock (Gate)
+            return _sets.ToArray();
     }
 
     public static IReadOnlyList<RuleSetInfo> ForKind(string kind) =>
         All().Where(s => s.Kind == kind).OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
 
     public static RuleSetInfo? Find(string kind, string name) =>
-        All().FirstOrDefault(s => s.Kind == kind && s.Name == name);
+        All().FirstOrDefault(s =>
+            string.Equals(s.Kind, kind, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
 
     public static void Reload()
     {
         AppPaths.EnsureCreated();
+        List<RuleSetInfo>? loaded = null;
+        var error = "";
+        var fileExisted = File.Exists(AppPaths.RuleLibraryFile);
+
+        if (fileExisted)
+        {
+            loaded = TryReadLibrary(AppPaths.RuleLibraryFile, out error);
+            if (loaded is null)
+            {
+                var backup = AppPaths.RuleLibraryFile + ".bak";
+                if (File.Exists(backup))
+                    loaded = TryReadLibrary(backup, out _);
+            }
+        }
+        else
+        {
+            loaded = new List<RuleSetInfo>();
+        }
+
+        lock (Gate)
+        {
+            _sets = loaded ?? new List<RuleSetInfo>();
+            _loadError = loaded is null ? error : "";
+            _loaded = true;
+        }
+        Changed?.Invoke(null, EventArgs.Empty);
+    }
+
+    private static List<RuleSetInfo>? TryReadLibrary(string path, out string error)
+    {
+        error = "";
         try
         {
-            if (File.Exists(AppPaths.RuleLibraryFile))
-            {
-                var text = File.ReadAllText(AppPaths.RuleLibraryFile);
-                var wrapper = JsonSerializer.Deserialize<LibraryFile>(text);
-                _sets = wrapper?.Sets ?? new List<RuleSetInfo>();
-            }
-            else
-            {
-                _sets = new List<RuleSetInfo>();
-            }
+            var text = File.ReadAllText(path);
+            var wrapper = JsonSerializer.Deserialize<LibraryFile>(text);
+            return wrapper?.Sets ?? new List<RuleSetInfo>();
         }
-        catch
+        catch (Exception ex)
         {
-            _sets = new List<RuleSetInfo>();
+            error = ex.Message;
+            Diag.Exception($"RuleSetService.TryReadLibrary({Path.GetFileName(path)})", ex);
+            return null;
         }
-        _loaded = true;
-        Changed?.Invoke(null, EventArgs.Empty);
     }
 
     private sealed class LibraryFile
@@ -163,15 +212,23 @@ public static class RuleSetService
 
     public static void Save()
     {
+        EnsureLoaded();
+        string json;
+        lock (Gate)
+        {
+            if (_loadError.Length > 0)
+                return;
+            json = JsonSerializer.Serialize(new LibraryFile { Sets = _sets }, WriteOptions);
+        }
         AppPaths.EnsureCreated();
-        var json = JsonSerializer.Serialize(new LibraryFile { Sets = _sets },
-            new JsonSerializerOptions { WriteIndented = true });
         AtomicFile.WriteAllText(AppPaths.RuleLibraryFile, json);
+        AppPaths.RestrictFile(AppPaths.RuleLibraryFile);
         Changed?.Invoke(null, EventArgs.Empty);
     }
 
     public static RuleSetInfo CreateEmpty(string kind, string name, string format = "auto")
     {
+        EnsureLoaded();
         var unique = UniqueName(kind, name);
         var info = new RuleSetInfo
         {
@@ -183,15 +240,18 @@ public static class RuleSetService
         };
         Directory.CreateDirectory(kind == "domain" ? AppPaths.DomainRulesDir : AppPaths.PrefixRulesDir);
         AtomicFile.WriteAllText(info.Path, $"# {unique}\n# empty rule set\n");
-        _sets.Add(info);
+        AppPaths.RestrictFile(info.Path);
+        lock (Gate)
+            _sets.Add(info);
         Save();
         return info;
     }
 
     public static string UniqueName(string kind, string baseName)
     {
+        EnsureLoaded();
         var name = Regex.Replace(baseName.Trim(), @"[^A-Za-z0-9._\-!@]+", "-").Trim('-', '.');
-        if (name.Length == 0) name = kind;
+        name = AppPaths.SanitizeFileName(name.Length == 0 ? kind : name);
         if (Find(kind, name) is null) return name;
         for (var i = 2; i < 1000; i++)
         {
@@ -202,11 +262,13 @@ public static class RuleSetService
     }
 
     public static string PathFor(string kind, string name) =>
-        Path.Combine(kind == "domain" ? AppPaths.DomainRulesDir : AppPaths.PrefixRulesDir, name + ".txt");
+        Path.Combine(kind == "domain" ? AppPaths.DomainRulesDir : AppPaths.PrefixRulesDir,
+            AppPaths.SanitizeFileName(name) + ".txt");
 
     public static async Task<(bool Ok, string Message)> DownloadAsync(
         RuleSetInfo info, IProgress<string>? progress = null, CancellationToken ct = default)
     {
+        EnsureLoaded();
         if (string.IsNullOrWhiteSpace(info.SourceUrl))
             return (false, "No source URL.");
         if (!SafeHttp.TryParseHttps(info.SourceUrl, out _, out _))
@@ -223,9 +285,12 @@ public static class RuleSetService
             // the length afterwards protected nothing.
             using var response = await SafeHttp.SendAsync(
                 info.SourceUrl, HttpCompletionOption.ResponseHeadersRead, ct);
-            response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is > MaxRuleSetBytes)
-                return (false, "Rule set is larger than 64 MB.");
+            {
+                info.LastError = "Rule set is larger than 64 MB.";
+                Save();
+                return (false, info.LastError);
+            }
 
             string text;
             await using (var source = await response.Content.ReadAsStreamAsync(ct))
@@ -235,38 +300,57 @@ public static class RuleSetService
                 text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
             }
 
-            var firstLine = text.Length > 200 ? text[..200].TrimStart() : text.TrimStart();
+            var trimmedStart = text.TrimStart('\uFEFF').TrimStart();
+            var firstLine = trimmedStart.Length > 200 ? trimmedStart[..200] : trimmedStart;
             if (firstLine.StartsWith("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) ||
                 firstLine.StartsWith("<html", StringComparison.OrdinalIgnoreCase))
-                return (false, "The URL returned an HTML page, not a rule list.");
+            {
+                info.LastError = "The URL returned an HTML page, not a rule list.";
+                Save();
+                return (false, info.LastError);
+            }
 
             var format = info.Format;
             var normalized = info.Kind == "domain"
                 ? NormalizeDomain(text, format, info.Name, PrivacyText.SourceLabel(info.SourceUrl))
                 : NormalizePrefix(text, info.Name, PrivacyText.SourceLabel(info.SourceUrl));
 
+            if (string.IsNullOrWhiteSpace(info.Path))
+                info.Path = PathFor(info.Kind, info.Name);
             Directory.CreateDirectory(info.Kind == "domain" ? AppPaths.DomainRulesDir : AppPaths.PrefixRulesDir);
             AtomicFile.WriteAllText(info.Path, normalized.Text);
+            AppPaths.RestrictFile(info.Path);
 
-            info.Count = normalized.Count;
-            info.LastUpdated = DateTime.Now;
-            info.LastError = "";
-            if (!_sets.Any(s => s.Kind == info.Kind && s.Name == info.Name))
-                _sets.Add(info);
+            lock (Gate)
+            {
+                info.Count = normalized.Count;
+                info.LastUpdated = DateTime.Now;
+                info.LastError = "";
+                if (!_sets.Any(s =>
+                        string.Equals(s.Kind, info.Kind, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(s.Name, info.Name, StringComparison.OrdinalIgnoreCase)))
+                    _sets.Add(info);
+            }
             Save();
             return (true, Loc.F("rules.entriesCount", normalized.Count));
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            info.LastError = ex.Message;
+            var scrubbed = PrivacyText.Scrub(info.SourceUrl, ex.Message);
+            info.LastError = scrubbed;
             Save();
-            return (false, ex.Message);
+            return (false, scrubbed);
         }
     }
 
     public static async Task<(bool Ok, string Message)> ImportAsync(
         string kind, string name, string sourceFile, string format, CancellationToken ct = default)
     {
+        EnsureLoaded();
         try
         {
             var text = await File.ReadAllTextAsync(sourceFile, ct);
@@ -282,12 +366,22 @@ public static class RuleSetService
                 ? NormalizeDomain(text, format, unique, Path.GetFileName(sourceFile))
                 : NormalizePrefix(text, unique, Path.GetFileName(sourceFile));
             AtomicFile.WriteAllText(info.Path, normalized.Text);
+            AppPaths.RestrictFile(info.Path);
             info.Count = normalized.Count;
             info.LastUpdated = DateTime.Now;
-            _sets.RemoveAll(s => s.Kind == kind && s.Name == unique);
-            _sets.Add(info);
+            lock (Gate)
+            {
+                _sets.RemoveAll(s =>
+                    string.Equals(s.Kind, kind, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(s.Name, unique, StringComparison.OrdinalIgnoreCase));
+                _sets.Add(info);
+            }
             Save();
             return (true, Loc.F("rules.entriesCount", normalized.Count));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -297,7 +391,13 @@ public static class RuleSetService
 
     public static bool Delete(RuleSetInfo info)
     {
-        _sets.RemoveAll(s => s.Kind == info.Kind && s.Name == info.Name);
+        EnsureLoaded();
+        lock (Gate)
+        {
+            _sets.RemoveAll(s =>
+                string.Equals(s.Kind, info.Kind, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(s.Name, info.Name, StringComparison.OrdinalIgnoreCase));
+        }
         if (!string.IsNullOrWhiteSpace(info.Path))
             AtomicFile.Delete(info.Path);
         Save();
@@ -312,14 +412,21 @@ public static class RuleSetService
             if (!File.Exists(info.Path))
                 return "(file not found)";
             var sb = new StringBuilder();
-            var lines = 0;
+            var ruleLines = 0;
+            var totalLines = 0;
+            var maxTotalLines = Math.Max(maxLines * 3, 120);
             foreach (var line in File.ReadLines(info.Path))
             {
-                if (lines >= maxLines) { sb.AppendLine("…"); break; }
+                if (ruleLines >= maxLines || totalLines >= maxTotalLines)
+                {
+                    sb.AppendLine("…");
+                    break;
+                }
                 if (line.Trim().Length == 0) continue;
+                totalLines++;
                 if (line.StartsWith('#')) { sb.AppendLine(line); continue; }
                 sb.AppendLine(line);
-                lines++;
+                ruleLines++;
             }
             return sb.ToString();
         }
@@ -346,40 +453,111 @@ public static class RuleSetService
         var count = 0;
         foreach (var rawLine in lines)
         {
-            var line = rawLine.Trim().TrimStart('\uFEFF');
+            var line = rawLine.TrimStart('\uFEFF').Trim();
             if (line.Length == 0 || line.StartsWith('#') || line.StartsWith('!')) continue;
 
-            string? rule = null;
+            // Strip inline comments and v2ray @attribute suffixes (e.g. "domain:example.com @cn # note").
+            // Preserve regexp patterns untouched except trailing comments preceded by whitespace.
+            var isRegex = line.StartsWith("regexp:", StringComparison.Ordinal) || line.StartsWith("regex:", StringComparison.Ordinal);
+            if (!isRegex)
+            {
+                var hash = line.IndexOf('#');
+                if (hash >= 0)
+                    line = line[..hash].Trim();
+                var space = line.IndexOfAny([' ', '\t']);
+                if (space >= 0)
+                    line = line[..space].Trim();
+                if (line.Length == 0) continue;
+            }
+
+            string? kindPrefix = null;
+            string? value = null;
             if (line.StartsWith("domain:", StringComparison.Ordinal))
-                rule = detected == "v2ray" ? "suffix:" + line[7..] : line;
+            {
+                kindPrefix = detected == "v2ray" ? "suffix" : "domain";
+                value = line[7..];
+            }
             else if (line.StartsWith("suffix:", StringComparison.Ordinal))
-                rule = line;
+            {
+                kindPrefix = "suffix";
+                value = line[7..];
+            }
             else if (line.StartsWith("full:", StringComparison.Ordinal))
-                rule = detected == "v2ray" ? "domain:" + line[5..] : null;
-            else if (line.StartsWith("keyword:", StringComparison.Ordinal) || line.StartsWith("regexp:", StringComparison.Ordinal))
-                rule = line;
+            {
+                if (detected == "v2ray")
+                {
+                    kindPrefix = "domain";
+                    value = line[5..];
+                }
+            }
+            else if (line.StartsWith("keyword:", StringComparison.Ordinal))
+            {
+                kindPrefix = "keyword";
+                value = line[8..];
+            }
+            else if (line.StartsWith("regexp:", StringComparison.Ordinal))
+            {
+                kindPrefix = "regexp";
+                value = line[7..];
+            }
             else if (line.StartsWith("regex:", StringComparison.Ordinal))
-                rule = "regexp:" + line[6..];
+            {
+                kindPrefix = "regexp";
+                value = line[6..];
+            }
             else if (line.StartsWith("||", StringComparison.Ordinal))
             {
-                var host = line[2..].TrimEnd('^', '/', '|').Split('^')[0];
-                if (host.Length > 0) rule = "suffix:" + host;
+                var rest = line[2..];
+                var sep = rest.IndexOfAny(['^', '/', '$', '|', ':']);
+                var host = (sep >= 0 ? rest[..sep] : rest).Trim().TrimStart('.');
+                if (host.Length > 0 && IsPlainDomainHost(host))
+                {
+                    kindPrefix = "suffix";
+                    value = host;
+                }
             }
             else if (line.StartsWith('.'))
-                rule = "suffix:" + line[1..];
+            {
+                var host = line.TrimStart('.');
+                if (host.Length > 0 && IsPlainDomainHost(host))
+                {
+                    kindPrefix = "suffix";
+                    value = host;
+                }
+            }
             else if (line.StartsWith("*.", StringComparison.Ordinal))
-                rule = "suffix:" + line[2..];
-            else if (line.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_'))
-                rule = "suffix:" + line;
+            {
+                var host = line[2..].TrimStart('.');
+                if (host.Length > 0 && IsPlainDomainHost(host))
+                {
+                    kindPrefix = "suffix";
+                    value = host;
+                }
+            }
+            else if (IsPlainDomainHost(line))
+            {
+                kindPrefix = "suffix";
+                value = line;
+            }
 
-            if (rule is null) continue;
-            var value = rule[(rule.IndexOf(':') + 1)..].Trim();
+            if (kindPrefix is null || value is null) continue;
+            value = value.Trim();
             if (value.Length == 0) continue;
-            sb.AppendLine(rule);
+            sb.Append(kindPrefix).Append(':').AppendLine(value);
             count++;
         }
 
         return (sb.ToString(), count);
+    }
+
+    private static bool IsPlainDomainHost(string text)
+    {
+        foreach (var c in text)
+        {
+            if (!(char.IsLetterOrDigit(c) || c is '.' or '-' or '_'))
+                return false;
+        }
+        return text.Length > 0;
     }
 
     private static string DetectDomainFormat(string[] lines, string format)
@@ -390,7 +568,7 @@ public static class RuleSetService
         var hasDomain = false;
         foreach (var l in lines)
         {
-            var t = l.Trim();
+            var t = l.TrimStart('\uFEFF').Trim();
             if (t.StartsWith("full:", StringComparison.Ordinal) || t.StartsWith("regex:", StringComparison.Ordinal)) hasFull = true;
             else if (t.StartsWith("suffix:", StringComparison.Ordinal)) hasSuffix = true;
             else if (t.StartsWith("domain:", StringComparison.Ordinal)) hasDomain = true;
@@ -412,9 +590,13 @@ public static class RuleSetService
         var count = 0;
         foreach (var rawLine in lines)
         {
-            var line = rawLine.Trim().TrimStart('\uFEFF');
+            var line = rawLine.TrimStart('\uFEFF').Trim();
             if (line.Length == 0 || line.StartsWith('#') || line.StartsWith('!')) continue;
-            var token = line.Split(' ', '\t')[0];
+            var hash = line.IndexOf('#');
+            if (hash >= 0)
+                line = line[..hash].Trim();
+            var space = line.IndexOfAny([' ', '\t']);
+            var token = space >= 0 ? line[..space] : line;
             var prefix = NormalizePrefixText(token);
             if (prefix is null) continue;
             sb.AppendLine(prefix);
@@ -425,24 +607,27 @@ public static class RuleSetService
 
     private static string? NormalizePrefixText(string token)
     {
-        try
-        {
-            if (token.Contains('/'))
-            {
-                var parts = token.Split('/');
-                var parsed = IPAddress.Parse(parts[0]);
-                var bits = int.Parse(parts[1]);
-                var max = parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
-                if (bits < 0 || bits > max) return null;
-                return $"{parsed}/{bits}";
-            }
-            var addr = IPAddress.Parse(token);
-            return $"{addr}/{(addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128)}";
-        }
-        catch
-        {
+        if (string.IsNullOrEmpty(token))
             return null;
+
+        var slash = token.IndexOf('/');
+        if (slash >= 0)
+        {
+            if (slash == 0 || slash != token.LastIndexOf('/'))
+                return null;
+            if (!ConfigValidator.TryParseStrictIp(token[..slash], out var parsed))
+                return null;
+            if (!int.TryParse(token[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var bits))
+                return null;
+            var max = parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
+            if (bits < 0 || bits > max)
+                return null;
+            return $"{parsed}/{bits}";
         }
+
+        if (!ConfigValidator.TryParseStrictIp(token, out var addr))
+            return null;
+        return $"{addr}/{(addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128)}";
     }
 }
 

@@ -27,7 +27,9 @@ internal sealed class IntOrStringJsonConverter : JsonConverter<string>
             JsonTokenType.String => reader.GetString() ?? "",
             JsonTokenType.Number => reader.TryGetInt64(out var i)
                 ? i.ToString(CultureInfo.InvariantCulture)
-                : Encoding.UTF8.GetString(reader.ValueSpan),
+                : reader.HasValueSequence
+                    ? Encoding.UTF8.GetString(reader.ValueSequence)
+                    : Encoding.UTF8.GetString(reader.ValueSpan),
             JsonTokenType.Null => "",
             _ => throw new JsonException($"Expected string or integer, got {reader.TokenType}."),
         };
@@ -40,8 +42,29 @@ internal sealed class IntOrStringJsonConverter : JsonConverter<string>
 /// <summary>Base class for every object that maps to a shadowsocks-go JSON object.</summary>
 public abstract class CfgObject : ObservableObject
 {
+    [ThreadStatic]
+    private static int _suppressAnyChangedDepth;
+
     /// <summary>Raised whenever any config object property changes (used for live validation and pickers).</summary>
     public static event EventHandler? AnyChanged;
+
+    internal static IDisposable SuppressAnyChanged()
+    {
+        _suppressAnyChangedDepth++;
+        return new SuppressScope();
+    }
+
+    private sealed class SuppressScope : IDisposable
+    {
+        private bool _disposed;
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            _suppressAnyChangedDepth--;
+        }
+    }
 
     /// <summary>Preserves JSON members that are unknown to the editor so saving never loses data.</summary>
     [JsonExtensionData]
@@ -50,10 +73,15 @@ public abstract class CfgObject : ObservableObject
     protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
-        AnyChanged?.Invoke(this, EventArgs.Empty);
+        if (_suppressAnyChangedDepth == 0)
+            AnyChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public void RaiseAnyChanged() => AnyChanged?.Invoke(this, EventArgs.Empty);
+    public void RaiseAnyChanged()
+    {
+        if (_suppressAnyChangedDepth == 0)
+            AnyChanged?.Invoke(this, EventArgs.Empty);
+    }
 }
 
 public sealed class ConfigFile : CfgObject
@@ -91,16 +119,41 @@ public sealed class ConfigFile : CfgObject
     [JsonPropertyName("certs")]
     public CertStoreConfig Certs { get => _certs; set => SetProperty(ref _certs, value ?? new()); }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo[]> ChildPropsCache = new();
+
+    private static System.Reflection.PropertyInfo[] GetChildProperties(Type type) =>
+        ChildPropsCache.GetOrAdd(type, static t =>
+        {
+            var props = t.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            var list = new List<System.Reflection.PropertyInfo>(props.Length);
+            foreach (var prop in props)
+            {
+                if (!prop.CanRead || prop.GetIndexParameters().Length > 0)
+                    continue;
+                if (prop.IsDefined(typeof(JsonExtensionDataAttribute), inherit: true))
+                    continue;
+                var pt = prop.PropertyType;
+                if (pt.IsValueType || pt == typeof(string) || pt == typeof(JsonElement))
+                    continue;
+                list.Add(prop);
+            }
+            return list.ToArray();
+        });
+
     /// <summary>True when <paramref name="target"/> is this configuration object or any object it owns.</summary>
     public bool Contains(object? target)
     {
+        if (target is null)
+            return false;
+        if (ReferenceEquals(this, target))
+            return true;
         var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
         return ContainsCore(this, target, visited);
     }
 
-    private static bool ContainsCore(object? node, object? target, HashSet<object> visited)
+    private static bool ContainsCore(object? node, object target, HashSet<object> visited)
     {
-        if (node is null || target is null)
+        if (node is null)
             return false;
         if (ReferenceEquals(node, target))
             return true;
@@ -119,10 +172,8 @@ public sealed class ConfigFile : CfgObject
 
         if (node is CfgObject)
         {
-            foreach (var prop in node.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            foreach (var prop in GetChildProperties(node.GetType()))
             {
-                if (prop.GetCustomAttributes(typeof(JsonExtensionDataAttribute), true).Length > 0 || !prop.CanRead)
-                    continue;
                 object? value;
                 try { value = prop.GetValue(node); }
                 catch { continue; }
@@ -359,8 +410,13 @@ public sealed class EncryptedClientHelloKey : CfgObject
 
 public abstract class ListenerConfigBase : CfgObject
 {
-    private string _network = "tcp";
+    private string _network;
     private string _address = "";
+
+    protected ListenerConfigBase(string defaultNetwork = "tcp")
+    {
+        _network = defaultNetwork;
+    }
 
     [JsonPropertyName("network")]
     [CfgRequired]
@@ -373,6 +429,9 @@ public abstract class ListenerConfigBase : CfgObject
 
 public abstract class IpListenerConfigBase : ListenerConfigBase
 {
+    protected IpListenerConfigBase(string defaultNetwork = "tcp") : base(defaultNetwork)
+    {
+    }
     private int _fwmark;
     private int _trafficClass;
     private bool _reusePort;
@@ -433,6 +492,10 @@ public sealed class TcpListenerConfig : IpListenerConfigBase
 
 public sealed class UdpListenerConfig : IpListenerConfigBase
 {
+    public UdpListenerConfig() : base("udp")
+    {
+    }
+
     private string _batchMode = "";
     private int _relayBatchSize;
     private int _serverRecvBatchSize;
@@ -461,6 +524,10 @@ public sealed class UdpListenerConfig : IpListenerConfigBase
 
 public sealed class UnixListenerConfig : ListenerConfigBase
 {
+    public UnixListenerConfig() : base("unix")
+    {
+    }
+
     private string _owner = "";
     private string _group = "";
     private string _mode = "";

@@ -59,4 +59,37 @@ public class RuleSetTests
 
         Assert.Equal(1, count);
     }
+
+    [Fact]
+    public void NormalizeDomain_HandlesBomAttributesInlineCommentsAndAdBlockPaths()
+    {
+        var raw = string.Join('\n',
+            "\uFEFF  domain:example.com @cn # inline comment",
+            "||ads.example.org/banner.js^$third-party",
+            "..sub.example.net");
+
+        var (text, count) = RuleSetService.NormalizeDomain(raw, "v2ray", "unit", "test");
+
+        Assert.Equal(3, count);
+        Assert.Contains("suffix:example.com\n", text.Replace("\r\n", "\n"));
+        Assert.Contains("suffix:ads.example.org\n", text.Replace("\r\n", "\n"));
+        Assert.Contains("suffix:sub.example.net\n", text.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public void NormalizePrefix_RejectsMalformedAndLegacyShorthandIps()
+    {
+        var raw = string.Join('\n',
+            "\uFEFF  1.2.3.0/24 # ok",
+            "1.2.3.4/24/99",
+            "12345",
+            "2001:db8::/32");
+
+        var (text, count) = RuleSetService.NormalizePrefix(raw, "unit", "test");
+
+        Assert.Equal(2, count);
+        Assert.Contains("1.2.3.0/24", text);
+        Assert.Contains("2001:db8::/32", text);
+        Assert.DoesNotContain("0.0.48.57", text);
+    }
 }

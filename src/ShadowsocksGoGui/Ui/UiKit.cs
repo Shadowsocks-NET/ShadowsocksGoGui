@@ -12,6 +12,9 @@ namespace ShadowsocksGoGui.Ui;
 
 public static class UiKit
 {
+    public static readonly Avalonia.Input.Cursor HandCursor = new(Avalonia.Input.StandardCursorType.Hand);
+    public static readonly Avalonia.Input.Cursor HelpCursor = new(Avalonia.Input.StandardCursorType.Help);
+
     public static string L(string key) => Loc.T(key);
     public static string F(string key, params object?[] args) => Loc.F(key, args);
 
@@ -129,7 +132,7 @@ public static class UiKit
             TextAlignment = TextAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = new SolidColorBrush(SecondaryColor),
-            Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Help),
+            Cursor = HelpCursor,
             Margin = new Thickness(6, 0, 0, 0),
         };
         ToolTip.SetTip(tb, help);
@@ -185,7 +188,7 @@ public static class UiKit
     {
         var tb = Text(text, null, size: 12);
         tb.Foreground = new SolidColorBrush(Color.Parse(IsDark ? "#4F8DF7" : "#2563EB"));
-        tb.Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand);
+        tb.Cursor = HandCursor;
         tb.PointerPressed += (_, _) => click();
         return tb;
     }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -53,6 +54,10 @@ public sealed class SubscriptionInfo
 
 public static class SubscriptionService
 {
+    private const long MaxSubscriptionBytes = 16L * 1024 * 1024;
+    private static readonly object Gate = new();
+    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+
     private static List<SubscriptionInfo> _subs = new();
     private static bool _loaded;
     private static string _loadError = "";
@@ -60,24 +65,42 @@ public static class SubscriptionService
     public static event EventHandler? Changed;
 
     /// <summary>Set when the existing file could not be read; writes are blocked until it is repaired.</summary>
-    public static string LoadError => _loadError;
+    public static string LoadError
+    {
+        get { lock (Gate) return _loadError; }
+    }
 
     /// <summary>Last write error; unlike <see cref="LoadError"/>, writes may be retried.</summary>
-    public static string SaveError => _saveError;
+    public static string SaveError
+    {
+        get { lock (Gate) return _saveError; }
+    }
 
-    public static bool IsReadOnly => _loadError.Length > 0;
+    public static bool IsReadOnly
+    {
+        get { lock (Gate) return _loadError.Length > 0; }
+    }
+
+    private static void EnsureLoaded()
+    {
+        bool needsLoad;
+        lock (Gate)
+            needsLoad = !_loaded;
+        if (needsLoad)
+            Reload();
+    }
 
     public static IReadOnlyList<SubscriptionInfo> All()
     {
-        if (!_loaded) Reload();
-        return _subs;
+        EnsureLoaded();
+        lock (Gate)
+            return _subs.ToArray();
     }
 
     public static void Reload()
     {
-        _loaded = true;
-        _loadError = "";
-        _saveError = "";
+        var loadedSubs = new List<SubscriptionInfo>();
+        var loadError = "";
         try
         {
             AppPaths.EnsureCreated();
@@ -86,24 +109,26 @@ public static class SubscriptionService
                 var unprotected = ProtectedFile.Unprotect(File.ReadAllText(AppPaths.SubscriptionsFile));
                 if (!unprotected.Success)
                 {
-                    _loadError = Loc.T("subs.storageUnreadable") + " " + unprotected.Error;
-                    _subs = new List<SubscriptionInfo>();
+                    loadError = Loc.T("subs.storageUnreadable") + " " + unprotected.Error;
                 }
                 else
                 {
                     var wrapper = JsonSerializer.Deserialize<Wrapper>(unprotected.Text);
-                    _subs = wrapper?.Subscriptions ?? new List<SubscriptionInfo>();
+                    loadedSubs = wrapper?.Subscriptions ?? new List<SubscriptionInfo>();
                 }
-            }
-            else
-            {
-                _subs = new List<SubscriptionInfo>();
             }
         }
         catch (Exception ex)
         {
-            _loadError = Loc.T("subs.storageUnreadable") + " " + ex.Message;
-            _subs = new List<SubscriptionInfo>();
+            loadError = Loc.T("subs.storageUnreadable") + " " + ex.Message;
+        }
+
+        lock (Gate)
+        {
+            _subs = loadedSubs;
+            _loadError = loadError;
+            _saveError = "";
+            _loaded = true;
         }
         Changed?.Invoke(null, EventArgs.Empty);
     }
@@ -116,22 +141,27 @@ public static class SubscriptionService
     /// <summary>Persists the current list. Returns false without touching the file when that is unsafe.</summary>
     public static bool Save()
     {
-        _saveError = "";
-        if (IsReadOnly)
+        EnsureLoaded();
+        string json;
+        lock (Gate)
         {
-            _saveError = Loc.T("subs.storageReadOnly");
-            return false;
+            _saveError = "";
+            if (_loadError.Length > 0)
+            {
+                _saveError = Loc.T("subs.storageReadOnly");
+                return false;
+            }
+            json = JsonSerializer.Serialize(new Wrapper { Subscriptions = _subs }, WriteOptions);
         }
 
         try
         {
             AppPaths.EnsureCreated();
-            var json = JsonSerializer.Serialize(new Wrapper { Subscriptions = _subs },
-                new JsonSerializerOptions { WriteIndented = true });
             var protectedText = ProtectedFile.Protect(json);
             if (!protectedText.Success)
             {
-                _saveError = Loc.T("subs.storageWriteFailed") + " " + protectedText.Error;
+                lock (Gate)
+                    _saveError = Loc.T("subs.storageWriteFailed") + " " + protectedText.Error;
                 return false;
             }
 
@@ -144,52 +174,70 @@ public static class SubscriptionService
         }
         catch (Exception ex)
         {
-            _saveError = Loc.T("subs.storageWriteFailed") + " " + ex.Message;
+            lock (Gate)
+                _saveError = Loc.T("subs.storageWriteFailed") + " " + ex.Message;
             return false;
         }
     }
 
     public static SubscriptionInfo? Add(string name, string url)
     {
-        if (IsReadOnly)
+        EnsureLoaded();
+        var info = new SubscriptionInfo { Name = name.Trim(), Url = url.Trim() };
+        lock (Gate)
         {
-            _saveError = Loc.T("subs.storageReadOnly");
-            return null;
+            if (_loadError.Length > 0)
+            {
+                _saveError = Loc.T("subs.storageReadOnly");
+                return null;
+            }
+            _subs.Add(info);
         }
 
-        var info = new SubscriptionInfo { Name = name.Trim(), Url = url.Trim() };
-        _subs.Add(info);
         if (Save())
             return info;
 
-        _subs.Remove(info);
+        lock (Gate)
+            _subs.Remove(info);
         return null;
     }
 
     public static bool Delete(SubscriptionInfo info)
     {
-        if (IsReadOnly)
+        EnsureLoaded();
+        SubscriptionInfo? removed = null;
+        int index;
+        lock (Gate)
         {
-            _saveError = Loc.T("subs.storageReadOnly");
-            return false;
+            if (_loadError.Length > 0)
+            {
+                _saveError = Loc.T("subs.storageReadOnly");
+                return false;
+            }
+
+            index = _subs.FindIndex(s => s.Id == info.Id);
+            if (index < 0)
+                return true;
+
+            removed = _subs[index];
+            _subs.RemoveAt(index);
         }
 
-        var index = _subs.FindIndex(s => s.Id == info.Id);
-        if (index < 0)
-            return true;
-
-        var removed = _subs[index];
-        _subs.RemoveAt(index);
         if (Save())
             return true;
 
-        _subs.Insert(index, removed);
+        lock (Gate)
+        {
+            var insertAt = Math.Min(index, _subs.Count);
+            _subs.Insert(insertAt, removed);
+        }
         return false;
     }
 
     public static async Task<(bool Ok, string Message)> UpdateAsync(
         SubscriptionInfo info, IProgress<string>? progress = null, CancellationToken ct = default)
     {
+        EnsureLoaded();
         if (IsReadOnly)
             return (false, LoadError);
         if (string.IsNullOrWhiteSpace(info.Url))
@@ -204,7 +252,7 @@ public static class SubscriptionService
         try
         {
             progress?.Report(Loc.F("subs.fetchingHost", SafeHttp.DescribeHost(info.Url)));
-            var text = await SafeHttp.GetStringAsync(info.Url, ct);
+            var text = await SafeHttp.GetStringAsync(info.Url, ct, MaxSubscriptionBytes);
             var (nodes, skipped, error) = ParseSubscription(text);
             if (error is not null)
             {
@@ -213,11 +261,25 @@ public static class SubscriptionService
                 return (false, error);
             }
 
-            info.Nodes = nodes;
-            info.LastUpdated = DateTime.Now;
-            info.LastError = "";
+            var prevNodes = info.Nodes;
+            var prevUpdated = info.LastUpdated;
+            var prevError = info.LastError;
+            lock (Gate)
+            {
+                info.Nodes = nodes;
+                info.LastUpdated = DateTime.Now;
+                info.LastError = "";
+            }
             if (!Save())
+            {
+                lock (Gate)
+                {
+                    info.Nodes = prevNodes;
+                    info.LastUpdated = prevUpdated;
+                    info.LastError = prevError;
+                }
                 return (false, SaveError);
+            }
             if (nodes.Count == 0)
                 return (true, Loc.T("subs.noNodesFound"));
             var summary = Loc.F("subs.updateSummary", nodes.Count, nodes.Count(n => n.Supported));
@@ -225,11 +287,16 @@ public static class SubscriptionService
                 summary += Loc.F("subs.skippedSuffix", skipped);
             return (true, summary);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            info.LastError = PrivacyText.Scrub(info.Url, ex.Message);
+            var scrubbed = PrivacyText.Scrub(info.Url, ex.Message);
+            info.LastError = scrubbed;
             Save();
-            return (false, info.LastError);
+            return (false, scrubbed);
         }
     }
 
@@ -237,7 +304,7 @@ public static class SubscriptionService
     {
         var nodes = new List<SubscriptionNode>();
         var skipped = 0;
-        var trimmed = text.Trim().TrimStart('\uFEFF');
+        var trimmed = text.TrimStart('\uFEFF').Trim();
         if (trimmed.Length == 0)
             return (nodes, skipped, "Empty response.");
 
@@ -255,10 +322,15 @@ public static class SubscriptionService
 
             if (root.ValueKind == JsonValueKind.Object)
             {
-                if (root.TryGetProperty("servers", out var servers))
-                    return ParseSip008(servers);
-                if (root.TryGetProperty("clients", out var clients))
+                var hasServers = root.TryGetProperty("servers", out var servers) && servers.ValueKind == JsonValueKind.Array;
+                var hasClients = root.TryGetProperty("clients", out var clients) && clients.ValueKind == JsonValueKind.Array;
+
+                // Full shadowsocks-go configs contain both inbound "servers" and outbound "clients".
+                // Prefer "clients" when present unless "servers" explicitly contains SIP008 entries.
+                if (hasClients && (!hasServers || !LooksLikeSip008Servers(servers)))
                     return ParseShadowsocksGoClients(clients);
+                if (hasServers)
+                    return ParseSip008(servers);
             }
 
             return (nodes, skipped, "Unrecognized JSON subscription.");
@@ -269,12 +341,31 @@ public static class SubscriptionService
         }
     }
 
+    private static bool LooksLikeSip008Servers(JsonElement servers)
+    {
+        foreach (var e in servers.EnumerateArray())
+        {
+            if (e.ValueKind == JsonValueKind.Object &&
+                (e.TryGetProperty("server_port", out _) || e.TryGetProperty("method", out _)))
+                return true;
+        }
+        return false;
+    }
+
     private static (List<SubscriptionNode> Nodes, int Skipped, string? Error) ParseSip008(JsonElement servers)
     {
         var nodes = new List<SubscriptionNode>();
         var skipped = 0;
+        if (servers.ValueKind != JsonValueKind.Array)
+            return (nodes, skipped, "Invalid SIP008 servers list.");
+
         foreach (var e in servers.EnumerateArray())
         {
+            if (e.ValueKind != JsonValueKind.Object)
+            {
+                skipped++;
+                continue;
+            }
             var method = GetString(e, "method");
             var server = GetString(e, "server");
             var port = GetInt(e, "server_port");
@@ -282,7 +373,7 @@ public static class SubscriptionService
             var remarks = GetString(e, "remarks");
             if (remarks.Length == 0) remarks = GetString(e, "name");
             var plugin = GetString(e, "plugin");
-            var node = BuildNode(remarks, method, server, port, password);
+            var node = BuildNode(remarks, method, server, port, password, allowColonIdentityPsks: true);
             if (node is null)
             {
                 skipped++;
@@ -310,32 +401,53 @@ public static class SubscriptionService
     {
         var nodes = new List<SubscriptionNode>();
         var skipped = 0;
+        if (clients.ValueKind != JsonValueKind.Array)
+            return (nodes, skipped, "Invalid shadowsocks-go clients list.");
+
         foreach (var e in clients.EnumerateArray())
         {
+            if (e.ValueKind != JsonValueKind.Object)
+            {
+                skipped++;
+                continue;
+            }
             var protocol = GetString(e, "protocol");
             if (protocol.Equals("direct", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            if (!TryParseEndpoint(GetString(e, "endpoint"), out var host, out var port))
+            var endpoint = GetString(e, "endpoint");
+            if (endpoint.Length == 0)
+                endpoint = GetString(e, "tcpAddress");
+            if (endpoint.Length == 0)
+                endpoint = GetString(e, "udpAddress");
+
+            if (!TryParseEndpoint(endpoint, out var host, out var port))
             {
                 skipped++;
                 continue;
             }
 
-            var node = BuildNode(GetString(e, "name"), protocol, host, port, GetString(e, "psk"));
+            var node = BuildNode(GetString(e, "name"), protocol, host, port, GetString(e, "psk"), allowColonIdentityPsks: false);
             if (node is null)
             {
                 skipped++;
                 continue;
             }
 
-            node.EnableTcp = GetBool(e, "enableTCP", true);
-            node.DialerTfo = GetBool(e, "dialerTFO", true);
-            node.EnableUdp = GetBool(e, "enableUDP", true);
-            node.Mtu = GetInt(e, "mtu", 1500);
+            // shadowsocks-go marshals with omitzero: absent booleans mean false.
+            // If neither enableTCP nor enableUDP was specified, default to TCP enabled.
+            var hasTcp = e.TryGetProperty("enableTCP", out _);
+            var hasUdp = e.TryGetProperty("enableUDP", out _);
+            node.EnableTcp = GetBool(e, "enableTCP", !hasTcp && !hasUdp);
+            node.DialerTfo = GetBool(e, "dialerTFO", false);
+            node.EnableUdp = GetBool(e, "enableUDP", false);
+
+            var mtu = GetInt(e, "mtu", 1500);
+            node.Mtu = mtu >= 1280 ? mtu : 1500;
             node.DialerFwmark = GetInt(e, "dialerFwmark");
             node.DialerTrafficClass = GetInt(e, "dialerTrafficClass");
-            node.PaddingPolicy = GetString(e, "paddingPolicy");
+            var paddingPolicy = GetString(e, "paddingPolicy");
+            node.PaddingPolicy = paddingPolicy is "" or "PadPlainDNS" or "PadAll" or "NoPadding" ? paddingPolicy : "";
             node.IdentityPsks = GetStringArray(e, "iPSKs");
 
             if (node.IdentityPsks.Count > 0 &&
@@ -369,8 +481,8 @@ public static class SubscriptionService
         if (!e.TryGetProperty(name, out var v)) return fallback;
         return v.ValueKind switch
         {
-            JsonValueKind.Number => v.GetInt32(),
-            JsonValueKind.String => int.TryParse(v.GetString(), out var i) ? i : fallback,
+            JsonValueKind.Number => v.TryGetInt32(out var n) ? n : fallback,
+            JsonValueKind.String => int.TryParse(v.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) ? i : fallback,
             _ => fallback,
         };
     }
@@ -422,38 +534,65 @@ public static class SubscriptionService
         }
         else
         {
-            var colon = endpoint.LastIndexOf(':');
-            if (colon <= 0)
+            var firstColon = endpoint.IndexOf(':');
+            var lastColon = endpoint.LastIndexOf(':');
+            if (lastColon <= 0 || firstColon != lastColon)
                 return false;
-            host = endpoint[..colon];
-            hostPort = endpoint[(colon + 1)..];
+            host = endpoint[..lastColon];
+            hostPort = endpoint[(lastColon + 1)..];
         }
 
-        return int.TryParse(hostPort, out port) && port is > 0 and <= 65535;
+        return int.TryParse(hostPort, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port is > 0 and <= 65535;
     }
 
-    private static SubscriptionNode? BuildNode(string name, string method, string server, int port, string password)
+    private static SubscriptionNode? BuildNode(
+        string name, string method, string server, int port, string password, bool allowColonIdentityPsks)
     {
-        if (server.Length == 0 || port <= 0 || method.Length == 0)
+        var cleanServer = server.Trim().Trim('[', ']');
+        if (cleanServer.Length == 0 || port is <= 0 or > 65535 || method.Length == 0)
             return null;
 
         method = method.ToLowerInvariant();
         var node = new SubscriptionNode
         {
-            Name = name.Length > 0 ? name : $"{server}:{port}",
+            Name = name.Length > 0 ? name : $"{cleanServer}:{port}",
             Method = method,
-            Server = server.Trim('[', ']'),
+            Server = cleanServer,
             Port = port,
             Password = password,
         };
 
         if (method is PskUtil.Aes128 or PskUtil.Aes256)
         {
-            var len = PskUtil.DecodedLength(password);
             var expected = PskUtil.ExpectedKeyLength(method);
-            node.Supported = len == expected;
+            var parts = allowColonIdentityPsks && password.Contains(':')
+                ? password.Split(':')
+                : [password];
+
+            var userPsk = parts[^1];
+            var len = PskUtil.DecodedLength(userPsk);
+            var allIdentityValid = true;
+            if (parts.Length > 1)
+            {
+                for (var i = 0; i < parts.Length - 1; i++)
+                {
+                    if (PskUtil.DecodedLength(parts[i]) != expected)
+                    {
+                        allIdentityValid = false;
+                        break;
+                    }
+                    node.IdentityPsks.Add(parts[i]);
+                }
+                node.Password = userPsk;
+            }
+
+            node.Supported = allIdentityValid && len == expected;
             if (!node.Supported)
-                node.Note = $"PSK must be base64 of {expected} bytes (got {(len < 0 ? "invalid base64" : len + " bytes")}).";
+            {
+                node.Note = !allIdentityValid
+                    ? $"Every identity PSK must be base64 of {expected} bytes."
+                    : $"PSK must be base64 of {expected} bytes (got {(len < 0 ? "invalid base64" : len + " bytes")}).";
+            }
         }
         else if (method is "none" or "plain")
         {
@@ -475,37 +614,45 @@ public static class SubscriptionService
     public static List<string> AddNodesToProfile(string profileName, IEnumerable<SubscriptionNode> nodes, bool createGroup)
     {
         var cfg = ProfileStore.Load(profileName);
-        var added = new List<string>();
+        var addedClients = new List<ClientConfig>();
         foreach (var node in nodes.Where(n => n.Supported))
         {
             var unique = UniqueClientName(cfg, node.Name.Length > 0 ? node.Name : node.Server);
-            cfg.Clients.Add(CreateClientFromNode(node, unique));
-            added.Add(unique);
+            var client = CreateClientFromNode(node, unique);
+            cfg.Clients.Add(client);
+            addedClients.Add(client);
         }
 
-        if (added.Count > 0 && createGroup)
+        if (addedClients.Count > 0 && createGroup)
         {
             var groupName = UniqueGroupName(cfg, "group");
             var group = new ClientGroupConfig { Name = groupName };
-            group.Tcp.Policy = "round-robin";
-            group.Udp.Policy = "round-robin";
-            foreach (var name in added)
+            foreach (var client in addedClients)
             {
-                group.Tcp.Clients.Add(name);
-                group.Udp.Clients.Add(name);
+                if (client.EnableTcp)
+                    group.Tcp.Clients.Add(client.Name);
+                if (client.EnableUdp)
+                    group.Udp.Clients.Add(client.Name);
             }
-            cfg.ClientGroups.Add(group);
-            cfg.Router.DefaultTcpClientName = groupName;
-            cfg.Router.DefaultUdpClientName = groupName;
+            if (group.Tcp.Clients.Count > 0 || group.Udp.Clients.Count > 0)
+            {
+                cfg.ClientGroups.Add(group);
+                if (group.Tcp.Clients.Count > 0)
+                    cfg.Router.DefaultTcpClientName = groupName;
+                if (group.Udp.Clients.Count > 0)
+                    cfg.Router.DefaultUdpClientName = groupName;
+            }
         }
-        else if (added.Count == 1)
+        else if (addedClients.Count == 1)
         {
-            cfg.Router.DefaultTcpClientName = added[0];
-            cfg.Router.DefaultUdpClientName = added[0];
+            if (addedClients[0].EnableTcp)
+                cfg.Router.DefaultTcpClientName = addedClients[0].Name;
+            if (addedClients[0].EnableUdp)
+                cfg.Router.DefaultUdpClientName = addedClients[0].Name;
         }
 
         ProfileStore.Save(profileName, cfg);
-        return added;
+        return addedClients.Select(c => c.Name).ToList();
     }
 
     private static ClientConfig CreateClientFromNode(SubscriptionNode node, string name)
@@ -518,7 +665,7 @@ public static class SubscriptionService
             EnableTcp = node.EnableTcp,
             DialerTfo = node.DialerTfo,
             EnableUdp = node.EnableUdp,
-            Mtu = node.Mtu > 0 ? node.Mtu : 1500,
+            Mtu = node.Mtu >= 1280 ? node.Mtu : 1500,
             DialerFwmark = node.DialerFwmark,
             DialerTrafficClass = node.DialerTrafficClass,
             PaddingPolicy = node.PaddingPolicy,
@@ -532,6 +679,7 @@ public static class SubscriptionService
 
     public static string CreateProfileFromSubscription(SubscriptionInfo sub, string profileName)
     {
+        using var _ = CfgObject.SuppressAnyChanged();
         var cfg = new ConfigFile();
         var socks = new ServerConfig { Name = "socks5", Protocol = "socks5", Mtu = 1500 };
         socks.TcpListeners.Add(new TcpListenerConfig { Network = "tcp", Address = "127.0.0.1:1080", FastOpen = true });
@@ -560,27 +708,32 @@ public static class SubscriptionService
             });
         }
 
-        string defaultClient;
         if (cfg.Clients.Count == 1)
         {
-            defaultClient = cfg.Clients[0].Name;
+            if (cfg.Clients[0].EnableTcp)
+                cfg.Router.DefaultTcpClientName = cfg.Clients[0].Name;
+            if (cfg.Clients[0].EnableUdp)
+                cfg.Router.DefaultUdpClientName = cfg.Clients[0].Name;
         }
         else
         {
-            var group = new ClientGroupConfig { Name = "group" };
-            group.Tcp.Policy = "round-robin";
-            group.Udp.Policy = "round-robin";
+            var group = new ClientGroupConfig { Name = UniqueGroupName(cfg, "group") };
             foreach (var c in cfg.Clients)
             {
-                group.Tcp.Clients.Add(c.Name);
-                group.Udp.Clients.Add(c.Name);
+                if (c.EnableTcp)
+                    group.Tcp.Clients.Add(c.Name);
+                if (c.EnableUdp)
+                    group.Udp.Clients.Add(c.Name);
             }
-            cfg.ClientGroups.Add(group);
-            defaultClient = group.Name;
+            if (group.Tcp.Clients.Count > 0 || group.Udp.Clients.Count > 0)
+            {
+                cfg.ClientGroups.Add(group);
+                if (group.Tcp.Clients.Count > 0)
+                    cfg.Router.DefaultTcpClientName = group.Name;
+                if (group.Udp.Clients.Count > 0)
+                    cfg.Router.DefaultUdpClientName = group.Name;
+            }
         }
-
-        cfg.Router.DefaultTcpClientName = defaultClient;
-        cfg.Router.DefaultUdpClientName = defaultClient;
 
         var uniqueProfile = ProfileStore.UniqueName(profileName);
         ProfileStore.Save(uniqueProfile, cfg);
@@ -590,8 +743,9 @@ public static class SubscriptionService
     public static string UniqueClientName(ConfigFile cfg, string baseName)
     {
         var baseClean = Regex.Replace(baseName.Trim(), @"\s+", " ");
-        if (baseClean.Length == 0) baseClean = "node";
-        var existing = cfg.Clients.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (baseClean.Length == 0 || string.Equals(baseClean, "reject", StringComparison.OrdinalIgnoreCase))
+            baseClean = "node";
+        var existing = CollectClientAndGroupNames(cfg);
         var name = baseClean;
         for (var i = 2; existing.Contains(name); i++)
             name = $"{baseClean} ({i})";
@@ -600,11 +754,24 @@ public static class SubscriptionService
 
     private static string UniqueGroupName(ConfigFile cfg, string baseName)
     {
-        var existing = cfg.ClientGroups.Select(g => g.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var name = baseName;
+        var baseClean = string.IsNullOrWhiteSpace(baseName) || string.Equals(baseName.Trim(), "reject", StringComparison.OrdinalIgnoreCase)
+            ? "group"
+            : baseName.Trim();
+        var existing = CollectClientAndGroupNames(cfg);
+        var name = baseClean;
         for (var i = 2; existing.Contains(name); i++)
-            name = $"{baseName} ({i})";
+            name = $"{baseClean} ({i})";
         return name;
+    }
+
+    private static HashSet<string> CollectClientAndGroupNames(ConfigFile cfg)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "reject" };
+        foreach (var c in cfg.Clients)
+            set.Add(c.Name);
+        foreach (var g in cfg.ClientGroups)
+            set.Add(g.Name);
+        return set;
     }
 }
 

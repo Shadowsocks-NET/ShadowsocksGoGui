@@ -124,4 +124,37 @@ public class PrivacyTests
             Assert.Empty(n.IdentityPsks);
         });
     }
+
+    [Fact]
+    public void Scrub_RedactsCanonicalizedAndRedirectedUrls()
+    {
+        const string secret = "HTTPS://Example.COM:443/sub/secret-token?key=123";
+        const string error = "GET https://example.com/sub/secret-token?key=123 redirected to https://cdn.example.net/dl?token=xyz failed.";
+
+        var scrubbed = PrivacyText.Scrub(secret, error);
+
+        Assert.DoesNotContain("secret-token", scrubbed);
+        Assert.DoesNotContain("key=123", scrubbed);
+        Assert.DoesNotContain("token=xyz", scrubbed);
+    }
+
+    [Fact]
+    public void RedactLogLine_HandlesEscapedQuotesInJsonStrings()
+    {
+        const string line = """{"username":"alice\"secret-tail","targetAddress":"a\"b.example.com:443"}""";
+
+        var redacted = PrivacyText.RedactLogLine(line);
+
+        Assert.DoesNotContain("secret-tail", redacted);
+        Assert.DoesNotContain("example.com", redacted);
+    }
+
+    [Fact]
+    public void ProtectedFile_HandlesBomPrefixedEnvelope()
+    {
+        var result = ProtectedFile.Unprotect("\uFEFF{\"v\":1,\"data\":\"not-base64\"}");
+
+        Assert.False(result.Success);
+        Assert.Equal("", result.Text);
+    }
 }

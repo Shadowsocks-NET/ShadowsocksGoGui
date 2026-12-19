@@ -29,6 +29,12 @@ public static class PskUtil
     {
         if (string.IsNullOrWhiteSpace(base64))
             return 0;
+        // Go's base64.StdEncoding rejects spaces/tabs, whereas .NET silently ignores whitespace.
+        foreach (var c in base64)
+        {
+            if (char.IsWhiteSpace(c))
+                return -1;
+        }
         try
         {
             return Convert.FromBase64String(base64).Length;

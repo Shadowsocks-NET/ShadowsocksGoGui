@@ -9,6 +9,14 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.6.0 更新
+
+- **核心异常退出自动重启看门狗**：核心进程意外退出时支持可选的自动重启（指数退避、稳定运行后自动重置计数、达到上限停止以防死循环），并在界面弹出明显的异常退出提醒条。
+- **修改运行中配置后的「重启生效」提示条**：编辑并保存当前正在运行的活动配置时，概览页和配置页会显示「重启核心以应用更改」横幅，支持一键重启生效。
+- **自定义 Windows 系统代理绕过列表与一键重置**：支持在设置中自定义系统代理绕过列表（`ProxyOverride`，附带回环与内网段默认值），并新增「立即重置系统代理」按钮，可随时清理残留的系统代理配置。
+- **概览页日志查看器增强**：支持按关键词与日志级别（`debug` / `info` / `warn` / `error`）实时筛选、暂停/继续自动滚动（并显示暂停期间的新增行数），以及虚拟化按级别着色的可选中日志列表。
+- **Bug 修复、安全与性能优化**：修复核心生命周期与进程树清理、单实例唤醒竞态、原子写文件、Windows 保留文件名路径校验、严格 IP/CIDR/PSK 校验、订阅存储异常保护、HTTP 超时/重试及 UI 资源释放与重入等问题；优化日志脱敏、流量轮询与界面渲染的内存分配和主线程开销。
+
 ## v1.5.2 更新
 
 - 修复 v1.5.0 起「检查更新」报 `GitHub API request failed` 的问题：核心未运行（或当前配置没有可用 HTTP 监听）时，GUI 的联网请求现在会回退到 Windows 系统代理，再不行才直连；不再像 v1.5.0 那样忽略系统代理直接连 GitHub。浏览器能打开 GitHub 而 GUI 更新失败的网络（公司代理、局域网代理或其他本地代理客户端）由此恢复。
@@ -70,10 +78,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.5.2-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.6.0-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.5.2 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.6.0 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`

@@ -37,6 +37,7 @@ public sealed class SettingsPage : UserControl, IDisposable
     private readonly CheckBox _autoCheck = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _autoDownload = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _checkSubs = new() { Classes = { "field" }, Content = "" };
+    private readonly CheckBox _autoRestartOnCrash = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _coreLogToFile = new() { Classes = { "field" }, Content = "" };
     private readonly ComboBox _coreLogRetention = new() { Classes = { "field" } };
     private readonly CheckBox _trayEnabled = new() { Classes = { "field" }, Content = "" };
@@ -45,18 +46,40 @@ public sealed class SettingsPage : UserControl, IDisposable
     private readonly CheckBox _autoStart = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _autoConnect = new() { Classes = { "field" }, Content = "" };
     private readonly CheckBox _syncProxy = new() { Classes = { "field" }, Content = "" };
+    private readonly TextBox _proxyBypass = new() { Classes = { "field" } };
+    private readonly Button _resetProxy;
     private readonly ComboBox _startupMode = new() { Classes = { "field" } };
     private readonly ComboBox _startupProfile = new() { Classes = { "field" } };
     private readonly CancellationTokenSource _appUpdateCts = new();
+    private readonly Avalonia.Threading.DispatcherTimer _versionDebounce;
+    private readonly Avalonia.Threading.DispatcherTimer _proxyBypassDebounce;
+    private CancellationTokenSource? _versionCts;
     private CoreRelease? _release;
     private AppUpdateRelease? _appRelease;
     private bool _loading = true;
     private bool _loadingStartupProfile;
+    private bool _coreUpdateBusy;
     private bool _appUpdateBusy;
     private bool _disposed;
 
     public SettingsPage()
     {
+        _versionDebounce = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        _versionDebounce.Tick += (_, _) =>
+        {
+            _versionDebounce.Stop();
+            if (!_disposed)
+                _ = RefreshVersionAsync();
+        };
+        _proxyBypassDebounce = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _proxyBypassDebounce.Tick += (_, _) =>
+        {
+            _proxyBypassDebounce.Stop();
+            if (!_disposed && AppHost.Settings.SyncSystemProxy && AppHost.Core.IsRunning && AppHost.CurrentConfig is { } cfg)
+                SystemProxyService.Enable(SystemProxyService.ResolveEndpoint(cfg), AppHost.Settings.SystemProxyBypass);
+        };
+        _resetProxy = UiKit.Button("settings.resetProxy", () => _ = ResetSystemProxyAsync(), "ghost");
+        _proxyBypass.PlaceholderText = Loc.T("settings.proxyBypassPlaceholder");
         _download = UiKit.Button("settings.downloadCore", () => _ = DownloadCoreAsync(), "ghost");
         _download.IsEnabled = false;
         _appCheck = UiKit.Button("settings.checkAppUpdate", () => _ = CheckAppUpdateAsync(), "ghost");
@@ -118,7 +141,9 @@ public sealed class SettingsPage : UserControl, IDisposable
         _inlineHelp.IsChecked = s.ShowInlineHelp;
         _confirmDelete.IsChecked = s.ConfirmDestructiveActions;
         _checkSubs.IsChecked = s.CheckSubscriptionUpdatesOnStartup;
+        _autoRestartOnCrash.IsChecked = s.AutoRestartCoreOnCrash;
         _coreLogToFile.IsChecked = s.CoreLogToFile;
+        _trayEnabled.IsEnabled = OperatingSystem.IsWindows();
         _trayEnabled.IsChecked = s.EnableTrayIcon && OperatingSystem.IsWindows();
         _closeToTray.IsChecked = _trayEnabled.IsChecked == true && s.CloseToTray;
         _startMinimized.IsChecked = _trayEnabled.IsChecked == true && s.StartMinimized;
@@ -129,6 +154,9 @@ public sealed class SettingsPage : UserControl, IDisposable
         _autoConnect.IsChecked = s.AutoConnectOnStartup;
         _syncProxy.IsEnabled = SystemProxyService.IsSupported;
         _syncProxy.IsChecked = SystemProxyService.IsSupported && s.SyncSystemProxy;
+        _proxyBypass.Text = s.SystemProxyBypass;
+        _proxyBypass.IsEnabled = SystemProxyService.IsSupported && _syncProxy.IsChecked == true;
+        _resetProxy.IsEnabled = SystemProxyService.IsSupported;
 
         _startupMode.Items.Clear();
         _startupMode.Items.Add(new ComboBoxItem { Content = Loc.T("settings.startupLast"), Tag = "last" });
@@ -202,7 +230,8 @@ public sealed class SettingsPage : UserControl, IDisposable
             if (_loading)
                 return;
             AppHost.Settings.CorePath = _corePath.Text ?? "";
-            _ = RefreshVersionAsync();
+            _versionDebounce.Stop();
+            _versionDebounce.Start();
         };
 
         _autoCheck.IsCheckedChanged += (_, _) =>
@@ -335,13 +364,22 @@ public sealed class SettingsPage : UserControl, IDisposable
                 return;
             var enabled = _syncProxy.IsChecked == true;
             AppHost.Settings.SyncSystemProxy = enabled;
+            _proxyBypass.IsEnabled = SystemProxyService.IsSupported && enabled;
             if (!enabled)
             {
                 SystemProxyService.Disable();
                 return;
             }
             if (AppHost.Core.IsRunning && AppHost.CurrentConfig is { } cfg)
-                SystemProxyService.Enable(SystemProxyService.ResolveEndpoint(cfg));
+                SystemProxyService.Enable(SystemProxyService.ResolveEndpoint(cfg), AppHost.Settings.SystemProxyBypass);
+        };
+        _proxyBypass.TextChanged += (_, _) =>
+        {
+            if (_loading)
+                return;
+            AppHost.Settings.SystemProxyBypass = _proxyBypass.Text ?? "";
+            _proxyBypassDebounce.Stop();
+            _proxyBypassDebounce.Start();
         };
         _startupMode.SelectionChanged += (_, _) =>
         {
@@ -379,6 +417,15 @@ public sealed class SettingsPage : UserControl, IDisposable
         body.Children.Add(UiKit.Caption(SystemProxyService.IsSupported
             ? Loc.T("settings.syncProxyHint")
             : Loc.T("settings.syncProxyUnsupported")));
+        body.Children.Add(UiKit.Text(Loc.T("settings.proxyBypass"), "fieldLabel"));
+        var bypassRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(_proxyBypass, 0);
+        Grid.SetColumn(_resetProxy, 1);
+        _resetProxy.Margin = new Thickness(8, 0, 0, 0);
+        bypassRow.Children.Add(_proxyBypass);
+        bypassRow.Children.Add(_resetProxy);
+        body.Children.Add(bypassRow);
+        body.Children.Add(UiKit.Caption(Loc.T("settings.proxyBypassHint")));
         body.Children.Add(UiKit.Separator());
         body.Children.Add(UiKit.Text(Loc.T("settings.startupProfile"), "fieldLabel"));
         var profileRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
@@ -419,12 +466,31 @@ public sealed class SettingsPage : UserControl, IDisposable
     }
 
     private void OnProfilesChanged(object? sender, EventArgs e) =>
-        Avalonia.Threading.Dispatcher.UIThread.Post(RefreshStartupProfiles);
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                RefreshStartupProfiles();
+        });
 
     private async Task ShowStartupErrorAsync(string error)
     {
         if (Window is not null)
             await Dialogs.InfoAsync(Window, Loc.T("settings.startup"), error, Loc.T("ui.error"));
+    }
+
+    private async Task ResetSystemProxyAsync()
+    {
+        var owner = Window;
+        if (owner is null)
+            return;
+        if (!await Dialogs.ConfirmAsync(owner, Loc.T("settings.resetProxyConfirmTitle"),
+                Loc.T("settings.resetProxyConfirmBody"), "ui.ok"))
+            return;
+        if (_disposed)
+            return;
+        var (ok, error) = SystemProxyService.ForceReset();
+        await Dialogs.InfoAsync(owner, Loc.T("settings.resetProxyConfirmTitle"),
+            ok ? Loc.T("settings.resetProxyDone") : Loc.F("settings.resetProxyFailed", error));
     }
 
     private static Control Pad(Control c)
@@ -455,6 +521,7 @@ public sealed class SettingsPage : UserControl, IDisposable
                 return;
             AppHost.Settings.Theme = theme;
             AppHost.ApplyTheme();
+            AppHost.RaiseUiSettingsChanged();
         };
         _inlineHelp.IsCheckedChanged += (_, _) =>
         {
@@ -500,6 +567,11 @@ public sealed class SettingsPage : UserControl, IDisposable
             if (!_loading)
                 AppHost.Settings.CheckSubscriptionUpdatesOnStartup = _checkSubs.IsChecked == true;
         };
+        _autoRestartOnCrash.IsCheckedChanged += (_, _) =>
+        {
+            if (!_loading)
+                AppHost.Settings.AutoRestartCoreOnCrash = _autoRestartOnCrash.IsChecked == true;
+        };
         _coreLogToFile.IsCheckedChanged += (_, _) =>
         {
             if (_loading)
@@ -529,6 +601,8 @@ public sealed class SettingsPage : UserControl, IDisposable
         body.Children.Add(_refresh);
         body.Children.Add(Line(Loc.T("settings.confirmDelete"), _confirmDelete));
         body.Children.Add(UiKit.Caption(Loc.T("settings.confirmDeleteHint")));
+        body.Children.Add(Line(Loc.T("settings.autoRestartOnCrash"), _autoRestartOnCrash));
+        body.Children.Add(UiKit.Caption(Loc.T("settings.autoRestartOnCrashHint")));
         body.Children.Add(Line(Loc.T("settings.subStartupCheck"), _checkSubs));
         return UiKit.Card(body);
     }
@@ -551,7 +625,7 @@ public sealed class SettingsPage : UserControl, IDisposable
             var text = new StackPanel { Spacing = 1 };
             text.Children.Add(UiKit.Text(Loc.T(labelKey), "fieldLabel"));
             var pathText = UiKit.Text(path, "caption", wrap: true);
-            pathText.Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand);
+            pathText.Cursor = UiKit.HandCursor;
             pathText.PointerPressed += (_, _) => AppHost.OpenInExplorer(path);
             text.Children.Add(pathText);
             Grid.SetColumn(text, 0);
@@ -612,6 +686,17 @@ public sealed class SettingsPage : UserControl, IDisposable
 
     private async Task RefreshVersionAsync()
     {
+        if (_disposed)
+            return;
+        var prev = _versionCts;
+        if (prev is not null)
+        {
+            try { prev.Cancel(); } catch { }
+            prev.Dispose();
+        }
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_appUpdateCts.Token);
+        _versionCts = cts;
+
         var core = CoreService.LocateExecutable(AppHost.Settings);
         if (core.Length == 0)
         {
@@ -621,7 +706,9 @@ public sealed class SettingsPage : UserControl, IDisposable
         }
         _versionText.Text = Loc.T("settings.detecting");
         _versionText.Foreground = new SolidColorBrush(UiKit.SecondaryColor);
-        var version = await CoreService.GetVersionAsync(core);
+        var version = await CoreService.GetVersionAsync(core, cts.Token);
+        if (_disposed || cts.IsCancellationRequested)
+            return;
         _versionText.Text = version.Length == 0
             ? Loc.F("settings.coreVersion") + ": ?"
             : Loc.F("settings.coreVersion") + ": " + version;
@@ -630,53 +717,106 @@ public sealed class SettingsPage : UserControl, IDisposable
 
     private async Task CheckUpdateAsync()
     {
-        var core = CoreService.LocateExecutable(AppHost.Settings);
-        var version = core.Length > 0 ? await CoreService.GetVersionAsync(core) : "";
-        _updateText.Text = Loc.T("ui.loading");
-        _updateText.Foreground = new SolidColorBrush(UiKit.SecondaryColor);
-        _release = await CoreService.CheckLatestReleaseAsync(version);
-        if (_release is null)
-        {
-            _updateText.Text = Loc.F("settings.updateFailed", "GitHub API request failed");
-            _updateText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
-            _download.IsEnabled = false;
+        if (_coreUpdateBusy || _disposed)
             return;
-        }
+        _coreUpdateBusy = true;
+        _download.IsEnabled = false;
+        try
+        {
+            var core = CoreService.LocateExecutable(AppHost.Settings);
+            var version = core.Length > 0 ? await CoreService.GetVersionAsync(core, _appUpdateCts.Token) : "";
+            if (_disposed)
+                return;
+            _updateText.Text = Loc.T("ui.loading");
+            _updateText.Foreground = new SolidColorBrush(UiKit.SecondaryColor);
+            _release = await CoreService.CheckLatestReleaseAsync(version, _appUpdateCts.Token);
+            if (_disposed)
+                return;
+            if (_release is null)
+            {
+                _updateText.Text = Loc.F("settings.updateFailed", "GitHub API request failed");
+                _updateText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+                return;
+            }
 
-        var details = Loc.F("settings.latestVersion") + ": " + _release.TagName +
-                      (_release.AssetName is { } an ? " · " + an : "");
-        if (_release.HasUpdate)
-        {
-            _updateText.Text = Loc.F("settings.updateAvailable", _release.TagName) + "\n" + details;
-            _updateText.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
-            _download.IsEnabled = _release.AssetUrl is not null;
+            var details = Loc.F("settings.latestVersion") + ": " + _release.TagName +
+                          (_release.AssetName is { } an ? " · " + an : "");
+            if (_release.HasUpdate)
+            {
+                _updateText.Text = Loc.F("settings.updateAvailable", _release.TagName) + "\n" + details;
+                _updateText.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+                _download.IsEnabled = _release.AssetUrl is not null;
+            }
+            else
+            {
+                _updateText.Text = Loc.T("settings.upToDate") + "\n" + details;
+                _updateText.Foreground = new SolidColorBrush(Color.Parse("#16A34A"));
+                _download.IsEnabled = _release.AssetUrl is not null; // allow reinstalling
+            }
         }
-        else
+        catch (OperationCanceledException)
         {
-            _updateText.Text = Loc.T("settings.upToDate") + "\n" + details;
-            _updateText.Foreground = new SolidColorBrush(Color.Parse("#16A34A"));
-            _download.IsEnabled = _release.AssetUrl is not null; // allow reinstalling
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("SettingsPage.CheckUpdate", ex);
+            if (!_disposed)
+            {
+                _updateText.Text = Loc.F("settings.updateFailed", ex.Message);
+                _updateText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+            }
+        }
+        finally
+        {
+            _coreUpdateBusy = false;
         }
     }
 
     private async Task DownloadCoreAsync()
     {
+        if (_coreUpdateBusy || _disposed)
+            return;
         if (_release is null)
         {
             await CheckUpdateAsync();
-            if (_release is null)
+            if (_disposed || _release is null)
                 return;
         }
+        _coreUpdateBusy = true;
         _download.IsEnabled = false;
-        var (ok, message) = await AppHost.Core.DownloadCoreAsync(_release, new Progress<(long, long)>(p =>
+        try
         {
-            var pct = p.Item2 > 0 ? (int)(p.Item1 * 100 / p.Item2) : 0;
-            _updateText.Text = Loc.F("ui.downloading", pct);
-        }));
-        _updateText.Text = ok ? Loc.F("settings.updateDone", message) : Loc.F("settings.updateFailed", message);
-        _updateText.Foreground = new SolidColorBrush(Color.Parse(ok ? "#16A34A" : "#DC2626"));
-        _download.IsEnabled = true;
-        await RefreshVersionAsync();
+            var (ok, message) = await AppHost.Core.DownloadCoreAsync(_release, new Progress<(long, long)>(p =>
+            {
+                if (_disposed)
+                    return;
+                var pct = p.Item2 > 0 ? (int)Math.Clamp(p.Item1 * 100 / p.Item2, 0, 100) : 0;
+                _updateText.Text = Loc.F("ui.downloading", pct);
+            }), _appUpdateCts.Token);
+            if (_disposed)
+                return;
+            _updateText.Text = ok ? Loc.F("settings.updateDone", message) : Loc.F("settings.updateFailed", message);
+            _updateText.Foreground = new SolidColorBrush(Color.Parse(ok ? "#16A34A" : "#DC2626"));
+            await RefreshVersionAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("SettingsPage.DownloadCore", ex);
+            if (!_disposed)
+            {
+                _updateText.Text = Loc.F("settings.updateFailed", ex.Message);
+                _updateText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+            }
+        }
+        finally
+        {
+            _coreUpdateBusy = false;
+            if (!_disposed)
+                _download.IsEnabled = _release?.AssetUrl is not null;
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -801,13 +941,14 @@ public sealed class SettingsPage : UserControl, IDisposable
             }
 
             AppHost.SaveCurrent();
+            AppSettingsStore.Flush();
             SetAppUpdateText(Loc.T("settings.appUpdateRestarting"), "#16A34A");
             await AppHost.Core.StopAsync();
             await Task.Delay(250);
-            if (Window is MainWindow mainWindow)
+            if (owner is MainWindow mainWindow)
                 mainWindow.CloseForUpdate();
             else
-                Window?.Close();
+                owner.Close();
         }
         catch (OperationCanceledException)
         {
@@ -854,6 +995,14 @@ public sealed class SettingsPage : UserControl, IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _versionDebounce.Stop();
+        _proxyBypassDebounce.Stop();
+        if (_versionCts is { } vcts)
+        {
+            _versionCts = null;
+            try { vcts.Cancel(); } catch { }
+            vcts.Dispose();
+        }
         AppHost.ProfilesChanged -= OnProfilesChanged;
         try { _appUpdateCts.Cancel(); } catch { }
         _appUpdateCts.Dispose();

@@ -31,6 +31,9 @@ public static class ProfileSwitcher
         var proxyTransferred = false;
         try
         {
+            if (name == AppHost.CurrentProfileName)
+                return new ProfileSwitchOutcome(false, new CoreStartOutcome(false));
+
             var wasRunning = AppHost.Core.IsRunning;
             try { AppHost.SaveCurrent(); } catch { }
 
@@ -72,13 +75,57 @@ public static class ProfileSwitcher
         }
     }
 
+    /// <summary>Stops and restarts the active profile seamlessly while keeping the system proxy active.</summary>
+    public static async Task<CoreStartOutcome> RestartCurrentAsync(
+        Window? owner = null, Action<string>? status = null)
+    {
+        await Gate.WaitAsync();
+        var proxyTransferred = false;
+        try
+        {
+            var wasRunning = AppHost.Core.IsRunning;
+            try { AppHost.SaveCurrent(); } catch { }
+
+            if (wasRunning)
+            {
+                status?.Invoke(Loc.T("ui.restarting"));
+                await AppHost.Core.StopAsync(keepSystemProxy: true);
+            }
+
+            var start = await StartCurrentCoreAsync(owner, status);
+            proxyTransferred = start.Started;
+            return start;
+        }
+        finally
+        {
+            if (!proxyTransferred && !AppHost.Core.IsRunning)
+                SystemProxyService.Disable();
+            Gate.Release();
+        }
+    }
+
+    /// <summary>Stops the running core serialized against profile switches and starts.</summary>
+    public static async Task StopCurrentAsync()
+    {
+        await Gate.WaitAsync();
+        try
+        {
+            AppHost.ClearRestartNeeded();
+            await AppHost.Core.StopAsync();
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
     private static async Task<CoreStartOutcome> StartCurrentCoreAsync(
         Window? owner, Action<string>? status)
     {
         var name = AppHost.CurrentProfileName;
         var cfg = AppHost.CurrentConfig;
         if (name is null || cfg is null)
-            return new CoreStartOutcome(false, Error: Loc.T("ui.noProfiles"));
+            return new CoreStartOutcome(false, Error: AppHost.LoadError ?? Loc.T("ui.noProfiles"));
 
         try { AppHost.SaveCurrent(); } catch { }
 
@@ -108,8 +155,10 @@ public static class ProfileSwitcher
         }
 
         status?.Invoke(Loc.T("ui.starting"));
+        var coreProxyUri = SystemProxyService.ResolveHttpProxyUri(cfg);
         var proxyEndpoint = AppHost.Settings.SyncSystemProxy ? SystemProxyService.ResolveEndpoint(cfg) : null;
-        var result = await AppHost.Core.StartAsync(core, ProfileStore.PathFor(name), AppHost.Settings.LogLevel, proxyEndpoint);
+        var result = await AppHost.Core.StartAsync(
+            core, ProfileStore.PathFor(name), AppHost.Settings.LogLevel, proxyEndpoint, coreProxyUri: coreProxyUri);
         if (!result.Success)
         {
             if (owner is not null)
@@ -117,6 +166,7 @@ public static class ProfileSwitcher
             return new CoreStartOutcome(false, Error: result.Message);
         }
 
+        AppHost.ClearRestartNeeded();
         return new CoreStartOutcome(true);
     }
 }

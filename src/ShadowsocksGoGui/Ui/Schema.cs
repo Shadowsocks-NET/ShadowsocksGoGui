@@ -38,8 +38,8 @@ public sealed class FieldSpec
     public string OptionsScope { get; init; } = "";
     public string OptionsSource { get; init; } = "";
     public bool AllowEmpty { get; init; }
-    public int Min { get; init; } = int.MinValue;
-    public int Max { get; init; } = int.MaxValue;
+    public long Min { get; init; } = long.MinValue;
+    public long Max { get; init; } = long.MaxValue;
     public string? Placeholder { get; init; }
     public string? ObjectType { get; init; }
     public Func<CfgObject>? Factory { get; init; }
@@ -124,11 +124,11 @@ public static class Schema
                 Visible = o => o is ServerConfig s && Protocols.IsSs2022(s.Protocol),
                 Fields = new[]
                 {
-                    new FieldSpec { Prop = "psk", Kind = FieldKind.Secret },
-                    F("UPskStorePath"),
+                    new FieldSpec { Prop = "psk", Kind = FieldKind.Psk },
+                    new FieldSpec { Prop = "UPskStorePath", Kind = FieldKind.Path },
                     Choice("paddingPolicy", PaddingPolicies, "paddingPolicy"),
                     Choice("rejectPolicy", RejectPolicies, "rejectPolicy"),
-                    new FieldSpec { Prop = "slidingWindowFilterSize", Kind = FieldKind.Integer, Min = 0, Max = int.MaxValue },
+                    new FieldSpec { Prop = "slidingWindowFilterSize", Kind = FieldKind.Integer, Min = 0, Max = long.MaxValue },
                 },
             },
             new GroupSpec
@@ -244,7 +244,7 @@ public static class Schema
                     new FieldSpec { Prop = "psk", Kind = FieldKind.Psk },
                     new FieldSpec { Prop = "IPsks", Kind = FieldKind.SecretList },
                     Choice("paddingPolicy", PaddingPolicies, "paddingPolicy"),
-                    new FieldSpec { Prop = "slidingWindowFilterSize", Kind = FieldKind.Integer, Min = 0, Max = int.MaxValue },
+                    new FieldSpec { Prop = "slidingWindowFilterSize", Kind = FieldKind.Integer, Min = 0, Max = long.MaxValue },
                 },
             },
             new GroupSpec

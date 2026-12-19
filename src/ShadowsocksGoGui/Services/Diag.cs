@@ -1,27 +1,34 @@
 using System;
-using System.Diagnostics;
 using System.IO;
+using System.Text;
 
 namespace ShadowsocksGoGui.Services;
 
 /// <summary>Minimal file logger used for startup diagnostics and crash reports.</summary>
 public static class Diag
 {
+    private const long MaxLogBytes = 512 * 1024;
     private static readonly object Gate = new();
-    private static bool _started;
+    private static string? _initializedPath;
+    private static long _writtenBytes;
 
     public static string LogPath => AppPaths.GuiLogFile;
 
-    private static void EnsureStarted()
+    private static void EnsureStarted(string path)
     {
-        if (_started)
+        if (string.Equals(_initializedPath, path, StringComparison.Ordinal))
+        {
+            if (_writtenBytes >= MaxLogBytes)
+                RotateIfOversized(path);
             return;
-        _started = true;
+        }
+
         try
         {
             AppPaths.EnsureCreated();
-            if (File.Exists(LogPath) && new FileInfo(LogPath).Length > 512 * 1024)
-                File.Move(LogPath, LogPath + ".old", overwrite: true);
+            RotateIfOversized(path);
+            _writtenBytes = File.Exists(path) ? new FileInfo(path).Length : 0;
+            _initializedPath = path;
         }
         catch
         {
@@ -29,15 +36,35 @@ public static class Diag
         }
     }
 
+    private static void RotateIfOversized(string path)
+    {
+        try
+        {
+            if (File.Exists(path) && new FileInfo(path).Length > MaxLogBytes)
+            {
+                File.Move(path, path + ".old", overwrite: true);
+                _writtenBytes = 0;
+            }
+        }
+        catch
+        {
+        }
+    }
+
     public static void Log(string message)
     {
         lock (Gate)
         {
-            EnsureStarted();
+            var path = LogPath;
+            EnsureStarted(path);
             try
             {
-                File.AppendAllText(LogPath,
-                    $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.CurrentManagedThreadId}] {message}{Environment.NewLine}");
+                var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.CurrentManagedThreadId}] {message}{Environment.NewLine}";
+                var created = !File.Exists(path);
+                File.AppendAllText(path, line, Encoding.UTF8);
+                if (created)
+                    AppPaths.RestrictFile(path);
+                _writtenBytes += Encoding.UTF8.GetByteCount(line);
             }
             catch
             {
@@ -63,6 +90,6 @@ internal static class StartupDiagnostics
             Diag.Exception("UnobservedTaskException", e.Exception);
             e.SetObserved();
         };
-        Diag.Log($"App starting (pid {Process.GetCurrentProcess().Id}, {Environment.OSVersion.VersionString})");
+        Diag.Log($"App starting (pid {Environment.ProcessId}, {Environment.OSVersion.VersionString})");
     }
 }

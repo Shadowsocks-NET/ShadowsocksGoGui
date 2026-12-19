@@ -11,6 +11,7 @@ namespace ShadowsocksGoGui.Tests;
 /// every write and keep the original bytes; a repaired file lifts the block; a failed
 /// save rolls the in-memory list back. Runs against a temporary data root.
 /// </summary>
+[Collection("AppPaths")]
 public sealed class SubscriptionStorageTests : IDisposable
 {
     private readonly string _root;

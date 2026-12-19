@@ -43,26 +43,38 @@ public sealed class CoreRunResult
 }
 
 /// <summary>Locates, runs and updates the shadowsocks-go core binary.</summary>
-public sealed class CoreService
+public sealed class CoreService : IDisposable
 {
     private sealed class CoreRunState
     {
         public string ExePath { get; init; } = "";
+        public Uri? CoreProxyUri { get; init; }
         public volatile bool KeepSystemProxyOnExit;
         public bool StartupDone;
         public bool ExitedFired;
+        public bool Stopping;
+        public bool ProxyApplied;
+        public bool Disposed;
     }
+
+    private readonly record struct VersionCacheKey(string FullPath, DateTime LastWriteUtc, long Length);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<VersionCacheKey, string> VersionCache = new();
+    private static readonly TimeSpan FileLogRetryInterval = TimeSpan.FromMinutes(1);
 
     private readonly object _gate = new();
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly Action<SystemProxyService.ProxyEndpoint?> _applySystemProxy;
     private Process? _process;
     private CoreRunState? _runState;
-    private readonly List<string> _log = new();
+    private volatile Uri? _activeHttpProxyUri;
+    private readonly Queue<string> _log = new();
     private const int MaxLogLines = 2000;
     private CoreLogWriter? _fileLog;
     private bool _logToFile = true;
     private int _logRetentionDays = 30;
+    private DateTime _nextFileLogRetryUtc = DateTime.MinValue;
+    private bool _disposed;
 
     /// <summary>Upper bound for a downloaded core archive; the real one is ~10 MB.</summary>
     private const long MaxArchiveBytes = 512L * 1024 * 1024;
@@ -89,6 +101,7 @@ public sealed class CoreService
 
     public event EventHandler<string>? LogLine;
     public event EventHandler? StateChanged;
+    public event EventHandler<int?>? UnexpectedExit;
 
     /// <summary>
     /// Turns the daily core log files on or off. Disabling closes the current files; the
@@ -125,24 +138,53 @@ public sealed class CoreService
         writer?.Flush();
     }
 
-    public string? CurrentCoreLogDirectory => _logToFile ? AppPaths.CoreLogsDir : null;
+    public string? CurrentCoreLogDirectory
+    {
+        get
+        {
+            lock (_gate)
+                return _logToFile ? AppPaths.CoreLogsDir : null;
+        }
+    }
+
+    /// <summary>Immutable snapshot of the currently running core's local HTTP proxy URI, or null.</summary>
+    public Uri? ActiveHttpProxyUri => _activeHttpProxyUri;
+
+    public void Dispose()
+    {
+        CoreLogWriter? writer;
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            writer = _fileLog;
+            _fileLog = null;
+        }
+        try { writer?.Dispose(); } catch { }
+        try { _lifecycleGate.Dispose(); } catch { }
+    }
 
     private CoreLogWriter? EnsureFileLog()
     {
         lock (_gate)
         {
-            if (!_logToFile)
+            if (_disposed || !_logToFile)
                 return null;
             if (_fileLog is not null)
                 return _fileLog;
+            var now = DateTime.UtcNow;
+            if (now < _nextFileLogRetryUtc)
+                return null;
             try
             {
                 _fileLog = new CoreLogWriter(AppPaths.CoreLogsDir, _logRetentionDays);
+                _nextFileLogRetryUtc = DateTime.MinValue;
                 return _fileLog;
             }
             catch (Exception ex)
             {
-                _logToFile = false;
+                _nextFileLogRetryUtc = now + FileLogRetryInterval;
                 Diag.Exception("CoreService.EnsureFileLog", ex);
                 return null;
             }
@@ -260,6 +302,19 @@ public sealed class CoreService
     {
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
             return "";
+        VersionCacheKey? cacheKey = null;
+        try
+        {
+            var info = new FileInfo(exePath);
+            var key = new VersionCacheKey(info.FullName, info.LastWriteTimeUtc, info.Length);
+            if (VersionCache.TryGetValue(key, out var cached))
+                return cached;
+            cacheKey = key;
+        }
+        catch
+        {
+        }
+
         try
         {
             var psi = CreateCoreStartInfo(exePath);
@@ -268,28 +323,38 @@ public sealed class CoreService
             using var p = Process.Start(psi);
             if (p is null)
                 return "";
-            var outputTask = p.StandardOutput.ReadToEndAsync(ct);
-            var errTask = p.StandardError.ReadToEndAsync(ct);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(6));
+            var outputTask = p.StandardOutput.ReadToEndAsync(timeout.Token);
+            var errTask = p.StandardError.ReadToEndAsync(timeout.Token);
             try
             {
                 await p.WaitForExitAsync(timeout.Token);
+                var output = await outputTask;
+                var err = await errTask;
+                var text = string.IsNullOrWhiteSpace(output) ? err : output;
+                var version = text.Trim().Split('\n')[0].Trim();
+                if (cacheKey is { } key && version.Length > 0)
+                    VersionCache[key] = version;
+                return version;
             }
             catch (OperationCanceledException)
             {
                 try { p.Kill(true); } catch { }
+                await ObserveSilentlyAsync(outputTask, errTask);
                 return "";
             }
-            var output = await outputTask;
-            var err = await errTask;
-            var text = string.IsNullOrWhiteSpace(output) ? err : output;
-            return text.Trim().Split('\n')[0].Trim();
         }
         catch
         {
             return "";
         }
+    }
+
+    private static async Task ObserveSilentlyAsync(Task first, Task second)
+    {
+        try { await first; } catch { }
+        try { await second; } catch { }
     }
 
     public async Task<(bool Ok, string Output)> TestConfigAsync(string exePath, string configPath, CancellationToken ct = default)
@@ -309,25 +374,30 @@ public sealed class CoreService
             if (p is null)
                 return (false, "Failed to start process.");
 
-            var outputTask = p.StandardOutput.ReadToEndAsync(ct);
-            var errorTask = p.StandardError.ReadToEndAsync(ct);
-
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            var outputTask = p.StandardOutput.ReadToEndAsync(timeout.Token);
+            var errorTask = p.StandardError.ReadToEndAsync(timeout.Token);
             try
             {
                 await p.WaitForExitAsync(timeout.Token);
+                var output = await outputTask;
+                var error = await errorTask;
+                var text = (output + "\n" + error).Trim();
+                return (p.ExitCode == 0, text.Length == 0 ? $"exit code {p.ExitCode}" : text);
             }
             catch (OperationCanceledException)
             {
                 try { p.Kill(true); } catch { }
+                await ObserveSilentlyAsync(outputTask, errorTask);
+                if (ct.IsCancellationRequested)
+                    throw;
                 return (false, "Configuration test timed out.");
             }
-
-            var output = await outputTask;
-            var error = await errorTask;
-            var text = (output + "\n" + error).Trim();
-            return (p.ExitCode == 0, text.Length == 0 ? $"exit code {p.ExitCode}" : text);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -335,7 +405,13 @@ public sealed class CoreService
         }
     }
 
-    public Task<CoreRunResult> StartAsync(string exePath, string configPath, string logLevel, SystemProxyService.ProxyEndpoint? proxyEndpoint = null, CancellationToken ct = default)
+    public Task<CoreRunResult> StartAsync(
+        string exePath,
+        string configPath,
+        string logLevel,
+        SystemProxyService.ProxyEndpoint? proxyEndpoint = null,
+        CancellationToken ct = default,
+        Uri? coreProxyUri = null)
     {
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
             return Task.FromResult(new CoreRunResult { Success = false, Message = "shadowsocks-go executable not found. Set its path in Settings." });
@@ -348,25 +424,34 @@ public sealed class CoreService
         psi.ArgumentList.Add("-logLevel");
         psi.ArgumentList.Add(string.IsNullOrWhiteSpace(logLevel) ? "warn" : logLevel);
 
-        return StartProcessAsync(psi, proxyEndpoint, TimeSpan.FromMilliseconds(900), ct);
+        var resolvedCoreProxy = coreProxyUri;
+        if (resolvedCoreProxy is null && proxyEndpoint is not null &&
+            Uri.TryCreate("http://" + proxyEndpoint.Value, UriKind.Absolute, out var endpointUri))
+        {
+            resolvedCoreProxy = endpointUri;
+        }
+
+        return StartProcessAsync(psi, proxyEndpoint, TimeSpan.FromMilliseconds(900), ct, resolvedCoreProxy);
     }
 
     internal async Task<CoreRunResult> StartProcessAsync(
         ProcessStartInfo psi,
         SystemProxyService.ProxyEndpoint? proxyEndpoint = null,
         TimeSpan? startupProbeDelay = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Uri? coreProxyUri = null)
     {
         await _lifecycleGate.WaitAsync(ct);
         Process? process = null;
         CoreRunState? runState = null;
+        var published = false;
         try
         {
             if (IsRunning)
                 return new CoreRunResult { Success = false, Message = "Already running." };
 
             var fullExePath = ResolvePathSafe(psi.FileName);
-            runState = new CoreRunState { ExePath = fullExePath };
+            runState = new CoreRunState { ExePath = fullExePath, CoreProxyUri = coreProxyUri };
             process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             var capturedProcess = process;
             var capturedState = runState;
@@ -376,7 +461,7 @@ public sealed class CoreService
 
             if (!process.Start())
             {
-                process.Dispose();
+                TryDisposeProcess(process, runState);
                 return new CoreRunResult { Success = false, Message = "Failed to start shadowsocks-go." };
             }
 
@@ -384,6 +469,8 @@ public sealed class CoreService
             {
                 _process = process;
                 _runState = runState;
+                _activeHttpProxyUri = coreProxyUri;
+                published = true;
             }
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
@@ -401,26 +488,45 @@ public sealed class CoreService
                 };
             }
 
-            _applySystemProxy(proxyEndpoint);
-            if (TryGetExitedCode(process, out var postProxyExitCode))
+            bool aliveBeforeProxy;
+            lock (_gate)
+            {
+                aliveBeforeProxy = ReferenceEquals(_process, process) && !runState.ExitedFired;
+                if (aliveBeforeProxy && proxyEndpoint is not null)
+                    runState.ProxyApplied = true;
+            }
+            if (!aliveBeforeProxy)
             {
                 FinishFailedStartup(process, runState);
                 return new CoreRunResult
                 {
                     Success = false,
-                    Message = $"shadowsocks-go exited immediately (code {postProxyExitCode}). Check the log for details.",
+                    Message = "shadowsocks-go exited immediately. Check the log for details.",
                 };
             }
 
-            bool exitedAlready;
+            _applySystemProxy(proxyEndpoint);
+
+            bool exitedAfterProxy;
+            int postProxyExitCode = -1;
             lock (_gate)
             {
-                runState.StartupDone = true;
-                exitedAlready = runState.ExitedFired;
+                exitedAfterProxy = !ReferenceEquals(_process, process) || runState.ExitedFired;
+                if (!exitedAfterProxy)
+                    exitedAfterProxy = TryGetExitedCode(process, out postProxyExitCode);
+                if (!exitedAfterProxy)
+                    runState.StartupDone = true;
             }
-            if (exitedAlready)
+            if (exitedAfterProxy)
             {
-                try { process.Dispose(); } catch { }
+                FinishFailedStartup(process, runState);
+                return new CoreRunResult
+                {
+                    Success = false,
+                    Message = postProxyExitCode >= 0
+                        ? $"shadowsocks-go exited immediately (code {postProxyExitCode}). Check the log for details."
+                        : "shadowsocks-go exited immediately. Check the log for details.",
+                };
             }
 
             return new CoreRunResult { Success = true, Message = "Running." };
@@ -430,8 +536,10 @@ public sealed class CoreService
             if (process is not null)
             {
                 try { process.Kill(true); } catch { }
-                if (runState is not null)
+                if (runState is not null && published)
                     FinishFailedStartup(process, runState);
+                else if (runState is not null)
+                    TryDisposeProcess(process, runState);
                 else
                     try { process.Dispose(); } catch { }
             }
@@ -443,10 +551,22 @@ public sealed class CoreService
         }
     }
 
+    private void TryDisposeProcess(Process process, CoreRunState runState)
+    {
+        lock (_gate)
+        {
+            if (runState.Disposed)
+                return;
+            runState.Disposed = true;
+        }
+        try { process.Dispose(); } catch { }
+    }
+
     private void FinishFailedStartup(Process process, CoreRunState runState)
     {
         bool wasCurrent;
-        bool exitedFired;
+        bool shouldDisableProxy;
+        bool shouldDispose;
         lock (_gate)
         {
             wasCurrent = ReferenceEquals(_process, process);
@@ -454,18 +574,19 @@ public sealed class CoreService
             {
                 _process = null;
                 _runState = null;
+                _activeHttpProxyUri = null;
             }
             runState.StartupDone = true;
-            exitedFired = runState.ExitedFired;
+            shouldDisableProxy = (wasCurrent || runState.ProxyApplied) && !runState.KeepSystemProxyOnExit;
+            runState.ProxyApplied = false;
+            shouldDispose = runState.ExitedFired || wasCurrent;
         }
-        if (wasCurrent && !runState.KeepSystemProxyOnExit)
+        if (shouldDisableProxy)
             _applySystemProxy(null);
         if (wasCurrent)
             StateChanged?.Invoke(this, EventArgs.Empty);
-        if (exitedFired || wasCurrent)
-        {
-            try { process.Dispose(); } catch { }
-        }
+        if (shouldDispose)
+            TryDisposeProcess(process, runState);
     }
 
     private void HandleProcessExited(Process process, CoreRunState runState)
@@ -474,7 +595,9 @@ public sealed class CoreService
         AppendLog(hasCode ? $"[core] process exited (code {exitCode})" : "[core] process exited", fromCore: false);
 
         bool isCurrent;
+        bool shouldDisableProxy;
         bool shouldDispose;
+        bool isUnexpected;
         lock (_gate)
         {
             runState.ExitedFired = true;
@@ -483,20 +606,35 @@ public sealed class CoreService
             {
                 _process = null;
                 _runState = null;
+                _activeHttpProxyUri = null;
             }
-            shouldDispose = runState.StartupDone;
+            shouldDisableProxy = isCurrent && !runState.KeepSystemProxyOnExit;
+            if (shouldDisableProxy)
+                runState.ProxyApplied = false;
+            shouldDispose = runState.StartupDone && !runState.Stopping;
+            isUnexpected = isCurrent && runState.StartupDone && !runState.Stopping;
         }
 
         if (isCurrent)
         {
-            if (!runState.KeepSystemProxyOnExit)
+            if (shouldDisableProxy)
                 _applySystemProxy(null);
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
 
         if (shouldDispose)
+            TryDisposeProcess(process, runState);
+
+        if (isUnexpected)
         {
-            try { process.Dispose(); } catch { }
+            try
+            {
+                UnexpectedExit?.Invoke(this, hasCode ? exitCode : null);
+            }
+            catch (Exception ex)
+            {
+                Diag.Exception("CoreService.UnexpectedExit", ex);
+            }
         }
     }
 
@@ -558,9 +696,14 @@ public sealed class CoreService
                 p = _process;
                 state = _runState;
                 if (state is not null)
+                {
                     state.KeepSystemProxyOnExit = keepSystemProxy;
+                    state.Stopping = true;
+                    state.ProxyApplied = false;
+                }
                 _process = null;
                 _runState = null;
+                _activeHttpProxyUri = null;
             }
 
             if (p is null)
@@ -586,7 +729,10 @@ public sealed class CoreService
             }
             finally
             {
-                try { p.Dispose(); } catch { }
+                if (state is not null)
+                    TryDisposeProcess(p, state);
+                else
+                    try { p.Dispose(); } catch { }
                 if (!keepSystemProxy)
                     _applySystemProxy(null);
                 // The process is gone, so nothing else will be written: flush before returning.
@@ -603,7 +749,13 @@ public sealed class CoreService
     public void ClearLog()
     {
         lock (_gate) _log.Clear();
-        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Appends a GUI-originated lifecycle note to both the UI log and the daily core log file.</summary>
+    public void AppendGuiLog(string message)
+    {
+        if (!string.IsNullOrWhiteSpace(message))
+            AppendLog("[gui] " + message, fromCore: false);
     }
 
     private void AppendLog(string line, CoreLogStream stream = CoreLogStream.StdOut, bool fromCore = true)
@@ -613,11 +765,18 @@ public sealed class CoreService
         var stamped = $"{DateTime.Now:HH:mm:ss} {PrivacyText.RedactLogLine(line)}";
         lock (_gate)
         {
-            _log.Add(stamped);
-            if (_log.Count > MaxLogLines)
-                _log.RemoveRange(0, _log.Count - MaxLogLines);
+            _log.Enqueue(stamped);
+            while (_log.Count > MaxLogLines)
+                _log.Dequeue();
         }
-        LogLine?.Invoke(this, stamped);
+        try
+        {
+            LogLine?.Invoke(this, stamped);
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("CoreService.LogLine", ex);
+        }
 
         // The files on disk keep the core's own text: redacting targetAddress and username
         // would leave nothing to debug with. They live in a 0700 folder with 0600 files, and
@@ -634,13 +793,24 @@ public sealed class CoreService
     {
         var arch = RuntimeInformation.ProcessArchitecture;
         if (OperatingSystem.IsWindows())
-            return arch == Architecture.Arm64 ? "windows-arm64.tar.zst" : "windows-x86-64-v2.tar.zst";
+            return arch switch
+            {
+                Architecture.Arm64 => "windows-arm64.tar.zst",
+                Architecture.X64 => "windows-x86-64-v2.tar.zst",
+                _ => "",
+            };
         if (OperatingSystem.IsMacOS())
-            return arch == Architecture.Arm64 ? "macos-arm64.tar.zst" : "macos-x86-64-v3.tar.zst";
+            return arch switch
+            {
+                Architecture.Arm64 => "macos-arm64.tar.zst",
+                Architecture.X64 => "macos-x86-64-v3.tar.zst",
+                _ => "",
+            };
         if (OperatingSystem.IsLinux())
         {
             if (arch == Architecture.Arm64) return "linux-arm64.tar.zst";
-            return IsMusl() ? "linux-x86-64-v2.tar.zst" : "linux-glibc-x86-64-v2.tar.zst";
+            if (arch == Architecture.X64) return IsMusl() ? "linux-x86-64-v2.tar.zst" : "linux-glibc-x86-64-v2.tar.zst";
+            return "";
         }
         return "";
     }
@@ -665,14 +835,19 @@ public sealed class CoreService
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/1.0");
-            var json = await http.GetStringAsync(
-                "https://api.github.com/repos/database64128/shadowsocks-go/releases/latest", ct);
+            var json = await SafeHttp.GetStringAsync(
+                "https://api.github.com/repos/database64128/shadowsocks-go/releases/latest",
+                ct,
+                timeout: TimeSpan.FromSeconds(20));
             return ParseLatestRelease(json, currentVersion);
         }
-        catch
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("CoreService.CheckLatestRelease", ex);
             return null;
         }
     }
@@ -693,6 +868,8 @@ public sealed class CoreService
         {
             foreach (var a in assets.EnumerateArray())
             {
+                if (a.ValueKind != JsonValueKind.Object)
+                    continue;
                 release.Assets.Add(new CoreAsset
                 {
                     Name = a.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
@@ -706,8 +883,10 @@ public sealed class CoreService
         }
 
         var suffix = PlatformAssetSuffix();
-        var match = release.Assets.FirstOrDefault(a =>
-            a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+        var match = suffix.Length > 0
+            ? release.Assets.FirstOrDefault(a =>
+                a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            : null;
 
         if (match is not null)
         {
@@ -777,16 +956,15 @@ public sealed class CoreService
 
         var tempDir = Path.Combine(Path.GetTempPath(), "ssgo-gui-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
+        AppPaths.RestrictDirectory(tempDir);
         var archivePath = Path.Combine(tempDir, "core.tar.zst");
         var tarPath = Path.Combine(tempDir, "core.tar");
 
         try
         {
-            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
+            using (var response = await SafeHttp.SendAsync(
+                       release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct, TimeSpan.FromMinutes(10)))
             {
-                http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/1.0");
-                using var response = await http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct);
-                response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength is > MaxArchiveBytes)
                     return (false, $"Core archive exceeds the {MaxArchiveBytes / (1024 * 1024)} MB limit.");
                 var total = response.Content.Headers.ContentLength ?? release.AssetSize;
@@ -821,7 +999,7 @@ public sealed class CoreService
                     if (!string.Equals(fileName, expected, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    coreEntry = Path.Combine(tempDir, fileName);
+                    coreEntry = Path.Combine(tempDir, AppPaths.CoreExecutableName);
                     await using var output = File.Create(coreEntry);
                     if (entry.DataStream is not null)
                         await AtomicFile.CopyAsync(entry.DataStream, output, MaxCoreBytes, ct);
@@ -833,12 +1011,13 @@ public sealed class CoreService
                 return (false, "The archive did not contain a usable shadowsocks-go executable.");
 
             Directory.CreateDirectory(AppPaths.CoreDir);
-            var destination = Path.Combine(AppPaths.CoreDir, Path.GetFileName(coreEntry));
+            var destination = AppPaths.BundledCorePath;
 
             // Stage next to the old binary, prove that the new binary can report its version,
             // and only then swap it in. A malformed or truncated archive must leave the
             // working core untouched.
-            var staged = OperatingSystem.IsWindows() ? destination + ".new.exe" : destination + ".new";
+            var uniqueSuffix = "." + Guid.NewGuid().ToString("N") + ".new";
+            var staged = OperatingSystem.IsWindows() ? destination + uniqueSuffix + ".exe" : destination + uniqueSuffix;
             try
             {
                 File.Copy(coreEntry, staged, overwrite: true);
@@ -862,8 +1041,13 @@ public sealed class CoreService
                 try { if (File.Exists(staged)) File.Delete(staged); } catch { }
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
+            Diag.Exception("CoreService.DownloadCore", ex);
             return (false, ex.Message);
         }
         finally

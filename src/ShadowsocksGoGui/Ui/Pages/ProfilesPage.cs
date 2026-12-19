@@ -34,9 +34,13 @@ public sealed class ProfilesPage : UserControl, IDisposable
     private string? _loadError;
     private Button? _activateButton;
     private TextBlock? _inactiveHint;
+    private Border? _restartBanner;
+    private Button? _restartButton;
     private bool _loading;
     private bool _dirty;
     private bool _switching;
+    private bool _restarting;
+    private bool _disposed;
 
     public ProfilesPage()
     {
@@ -45,14 +49,15 @@ public sealed class ProfilesPage : UserControl, IDisposable
         _saveTimer.Tick += (_, _) =>
         {
             _saveTimer.Stop();
-            SaveNow();
-            RefreshValidation();
+            if (!_disposed)
+                SaveNow();
         };
         _validationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _validationTimer.Tick += (_, _) =>
         {
             _validationTimer.Stop();
-            RefreshValidation();
+            if (!_disposed)
+                RefreshValidation();
         };
 
         var left = new Border { Width = 270, Margin = new Thickness(0, 0, 14, 0), Padding = new Thickness(14) };
@@ -66,8 +71,8 @@ public sealed class ProfilesPage : UserControl, IDisposable
         Grid.SetRow(listScroll, 1);
         leftPanel.Children.Add(listScroll);
         var leftButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        leftButtons.Children.Add(UiKit.Button("profiles.new", () => CreateProfile(), "primary"));
-        leftButtons.Children.Add(UiKit.Button("ui.import", () => ImportProfile(), "ghost"));
+        leftButtons.Children.Add(UiKit.Button("profiles.new", () => _ = CreateProfileAsync(), "primary"));
+        leftButtons.Children.Add(UiKit.Button("ui.import", () => _ = ImportProfileAsync(), "ghost"));
         Grid.SetRow(leftButtons, 2);
         leftPanel.Children.Add(leftButtons);
         left.Child = leftPanel;
@@ -93,6 +98,8 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
         AppHost.ProfileChanged += OnProfileChanged;
         AppHost.ProfilesChanged += OnProfilesChanged;
+        AppHost.RestartNeededChanged += OnRestartStateChanged;
+        AppHost.Core.StateChanged += OnRestartStateChanged;
         CfgObject.AnyChanged += OnConfigChanged;
         BuildProfileList();
         LoadEditor(AppHost.CurrentProfileName);
@@ -164,7 +171,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 BorderBrush = new SolidColorBrush(isEditing ? (UiKit.IsDark ? Color.Parse("#3B6FD4") : Color.Parse("#B9CFF9")) : Colors.Transparent),
                 BorderThickness = new Thickness(1),
                 Margin = new Thickness(0, 0, 0, 2),
-                Cursor = new Cursor(StandardCursorType.Hand),
+                Cursor = UiKit.HandCursor,
             };
             ToolTip.SetTip(border, Loc.T("profiles.editHint"));
             border.PointerPressed += (_, _) => OpenProfile(profile.Name);
@@ -188,6 +195,57 @@ public sealed class ProfilesPage : UserControl, IDisposable
             _activateButton.IsVisible = !isActive;
         if (_inactiveHint is not null)
             _inactiveHint.IsVisible = !isActive;
+        RefreshRestartBanner();
+    }
+
+    private void OnRestartStateChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                RefreshRestartBanner();
+        });
+
+    private void RefreshRestartBanner()
+    {
+        if (_restartBanner is null)
+            return;
+        var isActive = _editingProfile is not null && _editingProfile == AppHost.CurrentProfileName;
+        _restartBanner.IsVisible = isActive && AppHost.Core.IsRunning && AppHost.ActiveProfileModifiedWhileRunning;
+        if (_restartButton is not null)
+            _restartButton.IsEnabled = !_restarting && !_switching;
+    }
+
+    private async Task RestartCoreAsync()
+    {
+        var owner = Window;
+        if (_restarting || _switching || owner is null)
+            return;
+        if (_dirty && !SaveNow())
+            return;
+        _restarting = true;
+        RefreshRestartBanner();
+        try
+        {
+            var outcome = await ProfileSwitcher.RestartCurrentAsync(owner, msg =>
+            {
+                if (!_disposed)
+                    _saveStatus.Text = msg;
+            });
+            if (!_disposed && outcome.Started)
+                _saveStatus.Text = Loc.T("ui.running");
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("ProfilesPage.RestartCore", ex);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
+        }
+        finally
+        {
+            _restarting = false;
+            if (!_disposed)
+                RefreshRestartBanner();
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -196,6 +254,9 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
     private void LoadEditor(string? name)
     {
+        _saveTimer.Stop();
+        _validationTimer.Stop();
+        _form.ClearSubscriptions();
         _editorHost.Children.Clear();
         _validationHost = new StackPanel { Spacing = 4 };
         _validationHost.Children.Clear();
@@ -207,6 +268,8 @@ public sealed class ProfilesPage : UserControl, IDisposable
         _loadError = null;
         _activateButton = null;
         _inactiveHint = null;
+        _restartBanner = null;
+        _restartButton = null;
         _dirty = false;
         _saveStatus.Text = "";
 
@@ -214,7 +277,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
         {
             var empty = UiKit.Stack(10,
                 UiKit.Key("profiles.noProfiles", "pageSubtitle"),
-                UiKit.Button("profiles.new", () => CreateProfile(), "primary"));
+                UiKit.Button("profiles.new", () => _ = CreateProfileAsync(), "primary"));
             empty.Margin = new Thickness(0, 10, 0, 0);
             _editorHost.Children.Add(empty);
             _loading = false;
@@ -264,7 +327,12 @@ public sealed class ProfilesPage : UserControl, IDisposable
         if (_editingProfile is null)
             return;
         if (_editingProfile == AppHost.CurrentProfileName)
+        {
+            // ReloadCurrent fires ProfileChanged -> OnProfileChanged, which reloads the editor when !_dirty.
+            _dirty = false;
             AppHost.ReloadCurrent();
+            return;
+        }
         LoadEditor(_editingProfile);
     }
 
@@ -290,6 +358,8 @@ public sealed class ProfilesPage : UserControl, IDisposable
             ProfileStore.Save(_editingProfile, _config);
             _dirty = false;
             _saveStatus.Text = Loc.F("profiles.savedAt", DateTime.Now.ToString("HH:mm:ss"));
+            if (_editingProfile == AppHost.CurrentProfileName && AppHost.Core.IsRunning)
+                AppHost.MarkActiveProfileModified();
             AppHost.NotifyProfilesChanged();
             return true;
         }
@@ -300,10 +370,11 @@ public sealed class ProfilesPage : UserControl, IDisposable
         }
     }
 
-    private async void ActivateEditedProfile()
+    private async Task ActivateEditedProfileAsync()
     {
         var name = _editingProfile;
-        if (_switching || name is null || name == AppHost.CurrentProfileName || Window is null)
+        var owner = Window;
+        if (_switching || name is null || name == AppHost.CurrentProfileName || owner is null)
             return;
 
         if (_dirty && !SaveNow())
@@ -312,21 +383,26 @@ public sealed class ProfilesPage : UserControl, IDisposable
         _switching = true;
         try
         {
-            await ProfileSwitcher.SwitchAsync(name, Window);
+            await ProfileSwitcher.SwitchAsync(name, owner);
         }
         catch (Exception ex)
         {
-            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
+            Diag.Exception("ProfilesPage.ActivateEditedProfile", ex);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
         }
         finally
         {
             _switching = false;
-            if (AppHost.CurrentProfileName == name)
-                LoadEditor(name);
-            else
+            if (!_disposed)
             {
-                RefreshActiveState();
-                BuildProfileList();
+                if (AppHost.CurrentProfileName == name && !ReferenceEquals(_config, AppHost.CurrentConfig))
+                    LoadEditor(name);
+                else
+                {
+                    RefreshActiveState();
+                    BuildProfileList();
+                }
             }
         }
     }
@@ -337,20 +413,20 @@ public sealed class ProfilesPage : UserControl, IDisposable
         var headerTitle = UiKit.Text(profileName, null, size: 20);
         headerTitle.FontWeight = FontWeight.SemiBold;
         var pathText = UiKit.Text(ProfileStore.PathFor(profileName), "caption", wrap: true);
-        pathText.Cursor = new Cursor(StandardCursorType.Hand);
+        pathText.Cursor = UiKit.HandCursor;
         pathText.PointerPressed += (_, _) => AppHost.OpenInExplorer(ProfileStore.PathFor(profileName));
 
         var actions = new WrapPanel { Orientation = Orientation.Horizontal };
         actions.Children.Add(Pad(UiKit.Button("ui.save", () => SaveNow(), "primary")));
-        _activateButton = UiKit.Button("profiles.activate", () => ActivateEditedProfile(), "ghost");
+        _activateButton = UiKit.Button("profiles.activate", () => _ = ActivateEditedProfileAsync(), "ghost");
         actions.Children.Add(Pad(_activateButton));
-        actions.Children.Add(Pad(UiKit.Button("ui.validate", () => ShowValidation(), "ghost")));
-        actions.Children.Add(Pad(UiKit.Button("profiles.rawJson", () => ShowRawJson(), "ghost")));
+        actions.Children.Add(Pad(UiKit.Button("ui.validate", () => _ = ShowValidationAsync(), "ghost")));
+        actions.Children.Add(Pad(UiKit.Button("profiles.rawJson", () => _ = ShowRawJsonAsync(), "ghost")));
         actions.Children.Add(Pad(UiKit.Button("profiles.syncSets", () => SyncSets(), "ghost")));
         actions.Children.Add(Pad(UiKit.Button("ui.duplicate", () => Duplicate(), "ghost")));
-        actions.Children.Add(Pad(UiKit.Button("ui.rename", () => Rename(), "ghost")));
-        actions.Children.Add(Pad(UiKit.Button("ui.export", () => Export(), "ghost")));
-        actions.Children.Add(Pad(UiKit.Button("ui.delete", () => Delete(), "dangerLink")));
+        actions.Children.Add(Pad(UiKit.Button("ui.rename", () => _ = RenameAsync(), "ghost")));
+        actions.Children.Add(Pad(UiKit.Button("ui.export", () => _ = ExportAsync(), "ghost")));
+        actions.Children.Add(Pad(UiKit.Button("ui.delete", () => _ = DeleteAsync(), "dangerLink")));
 
         var headerStack = new StackPanel { Spacing = 6 };
         headerStack.Children.Add(headerTitle);
@@ -360,6 +436,29 @@ public sealed class ProfilesPage : UserControl, IDisposable
         headerStack.Children.Add(_inactiveHint);
         headerStack.Children.Add(_saveStatus);
         _editorHost.Children.Add(UiKit.Card(headerStack));
+
+        _restartButton = UiKit.Button("ui.restartCore", () => _ = RestartCoreAsync(), "primary");
+        var bannerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var bannerText = UiKit.Text(Loc.T("ui.restartNeeded"), null, size: 12.5, wrap: true);
+        bannerText.FontWeight = FontWeight.SemiBold;
+        bannerText.Foreground = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FCD34D") : Color.Parse("#92400E"));
+        Grid.SetColumn(bannerText, 0);
+        Grid.SetColumn(_restartButton, 1);
+        _restartButton.Margin = new Thickness(12, 0, 0, 0);
+        bannerGrid.Children.Add(bannerText);
+        bannerGrid.Children.Add(_restartButton);
+        _restartBanner = new Border
+        {
+            Child = bannerGrid,
+            Padding = new Thickness(14, 10),
+            Margin = new Thickness(0, 0, 0, 12),
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#3B2F12") : Color.Parse("#FEF3C7")),
+            BorderBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#B45309") : Color.Parse("#F59E0B")),
+            BorderThickness = new Thickness(1),
+            IsVisible = false,
+        };
+        _editorHost.Children.Add(_restartBanner);
 
         _editorHost.Children.Add(UiKit.Card(UiKit.Stack(6,
             UiKit.Key("profiles.validationTitle", "sectionTitle"),
@@ -476,50 +575,64 @@ public sealed class ProfilesPage : UserControl, IDisposable
     // Actions
     // -----------------------------------------------------------------------
 
-    private async void CreateProfile()
+    private async Task CreateProfileAsync()
     {
-        if (Window is null)
+        var owner = Window;
+        if (owner is null)
             return;
-        var result = await Dialogs.NewProfileAsync(Window);
-        if (result is not { } created)
-            return;
-        if (_dirty && !SaveNow())
-            return;
-        var name = AppHost.CreateProfile(created.Name, created.Template, activate: false);
-        LoadEditor(name);
+        try
+        {
+            var result = await Dialogs.NewProfileAsync(owner);
+            if (_disposed || result is not { } created)
+                return;
+            if (_dirty && !SaveNow())
+                return;
+            var name = AppHost.CreateProfile(created.Name, created.Template, activate: false);
+            if (!_disposed && _editingProfile != name)
+                LoadEditor(name);
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("ProfilesPage.CreateProfile", ex);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
+        }
     }
 
-    private async void ImportProfile()
+    private async Task ImportProfileAsync()
     {
+        var owner = Window;
         var top = TopLevel.GetTopLevel(this);
         if (top?.StorageProvider is null)
             return;
-        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = Loc.T("ui.importTitle"),
-            AllowMultiple = false,
-            FileTypeFilter = new[]
-            {
-                new FilePickerFileType(Loc.T("ui.fileFilterJson")) { Patterns = new[] { "*.json" } },
-            },
-        });
-        if (files.Count == 0)
-            return;
-        if (_dirty && !SaveNow())
-            return;
-        var path = files[0].TryGetLocalPath() ?? files[0].Path.ToString();
         try
         {
+            var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = Loc.T("ui.importTitle"),
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType(Loc.T("ui.fileFilterJson")) { Patterns = new[] { "*.json" } },
+                },
+            });
+            if (_disposed || files.Count == 0)
+                return;
+            if (_dirty && !SaveNow())
+                return;
+            var path = files[0].TryGetLocalPath() ?? files[0].Path.ToString();
             var name = ProfileStore.Import(path);
             AppHost.NotifyProfilesChanged();
             if (AppHost.CurrentProfileName is null)
                 AppHost.SelectProfile(name, force: true);
-            LoadEditor(name);
+            if (!_disposed && _editingProfile != name)
+                LoadEditor(name);
         }
         catch (Exception ex)
         {
-            if (Window is not null)
-                await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
+            Diag.Exception("ProfilesPage.ImportProfile", ex);
+            if (!_disposed && owner is not null)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
         }
     }
 
@@ -530,125 +643,162 @@ public sealed class ProfilesPage : UserControl, IDisposable
         if (_dirty && !SaveNow())
             return;
         var copy = AppHost.DuplicateProfile(_editingProfile, activate: false);
-        LoadEditor(copy);
+        if (_editingProfile != copy)
+            LoadEditor(copy);
     }
 
-    private async void Rename()
+    private async Task RenameAsync()
     {
-        if (_editingProfile is null || Window is null)
+        var owner = Window;
+        if (_editingProfile is null || owner is null)
             return;
         var oldName = _editingProfile;
-        var name = await Dialogs.PromptAsync(Window, Loc.T("dialog.renameProfile"), Loc.T("dialog.namePrompt"), oldName);
-        if (name is null || name.Length == 0 || name == oldName)
-            return;
-        if (_dirty && !SaveNow())
-            return;
         try
         {
+            var name = await Dialogs.PromptAsync(owner, Loc.T("dialog.renameProfile"), Loc.T("dialog.namePrompt"), oldName);
+            if (_disposed || name is null || name.Length == 0 || name == oldName)
+                return;
+            if (_dirty && !SaveNow())
+                return;
             var renamed = AppHost.RenameProfile(oldName, name);
-            LoadEditor(renamed);
+            if (!_disposed && _editingProfile != renamed)
+                LoadEditor(renamed);
         }
         catch (Exception ex)
         {
-            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
+            Diag.Exception("ProfilesPage.Rename", ex);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
         }
     }
 
-    private async void Delete()
+    private async Task DeleteAsync()
     {
-        if (_editingProfile is null || Window is null)
+        var owner = Window;
+        if (_editingProfile is null || owner is null)
             return;
         var name = _editingProfile;
-        if (AppHost.Settings.ConfirmDestructiveActions)
+        try
         {
-            if (!await Dialogs.ConfirmAsync(Window, Loc.T("ui.confirmDeleteTitle"), Loc.F("profiles.deleteConfirm", name)))
+            if (AppHost.Settings.ConfirmDestructiveActions)
+            {
+                if (!await Dialogs.ConfirmAsync(owner, Loc.T("ui.confirmDeleteTitle"), Loc.F("profiles.deleteConfirm", name)))
+                    return;
+                if (_disposed)
+                    return;
+            }
+            _saveTimer.Stop();
+            _validationTimer.Stop();
+            if (!await AppHost.DeleteProfileAsync(name))
+            {
+                if (!_disposed)
+                    await Dialogs.InfoAsync(owner, Loc.T("ui.error"), Loc.F("profiles.deleteFailed", name));
                 return;
+            }
+            _dirty = false;
+            if (!_disposed && _editingProfile != AppHost.CurrentProfileName)
+                LoadEditor(AppHost.CurrentProfileName);
         }
-        _dirty = false;
-        if (!await AppHost.DeleteProfileAsync(name))
+        catch (Exception ex)
         {
-            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), Loc.F("profiles.deleteFailed", name));
-            return;
+            Diag.Exception("ProfilesPage.Delete", ex);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
         }
-        LoadEditor(AppHost.CurrentProfileName);
     }
 
-    private async void Export()
+    private async Task ExportAsync()
     {
-        if (_editingProfile is null)
+        var owner = Window;
+        if (_editingProfile is null || owner is null)
             return;
         var top = TopLevel.GetTopLevel(this);
         if (top?.StorageProvider is null)
             return;
         if (_dirty && !SaveNow())
             return;
-        if (Window is null)
-            return;
-        if (!await Dialogs.ConfirmAsync(Window, Loc.T("profiles.exportSecretTitle"),
-                Loc.T("profiles.exportSecretBody"), "ui.export"))
-            return;
-        var name = _editingProfile;
-        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-        {
-            Title = Loc.T("ui.exportTitle"),
-            SuggestedFileName = name + ".json",
-            FileTypeChoices = new[]
-            {
-                new FilePickerFileType(Loc.T("ui.fileFilterJson")) { Patterns = new[] { "*.json" } },
-            },
-        });
-        if (file is null)
-            return;
         try
         {
+            if (!await Dialogs.ConfirmAsync(owner, Loc.T("profiles.exportSecretTitle"),
+                    Loc.T("profiles.exportSecretBody"), "ui.export"))
+                return;
+            if (_disposed)
+                return;
+            var name = _editingProfile;
+            var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = Loc.T("ui.exportTitle"),
+                SuggestedFileName = name + ".json",
+                FileTypeChoices = new[]
+                {
+                    new FilePickerFileType(Loc.T("ui.fileFilterJson")) { Patterns = new[] { "*.json" } },
+                },
+            });
+            if (_disposed || file is null)
+                return;
             ProfileStore.Export(name, file.TryGetLocalPath() ?? file.Path.ToString());
         }
         catch (Exception ex)
         {
-            if (Window is not null)
-                await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
+            Diag.Exception("ProfilesPage.Export", ex);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
         }
     }
 
-    private async void ShowRawJson()
+    private async Task ShowRawJsonAsync()
     {
-        if (_config is null || _editingProfile is null || Window is null)
-            return;
-        if (!await Dialogs.ConfirmAsync(Window, Loc.T("profiles.rawSecretTitle"),
-                Loc.T("profiles.rawSecretBody"), "ui.open"))
-            return;
-        var json = ConfigJson.Serialize(_config);
-        var edited = await Dialogs.JsonAsync(Window, Loc.T("profiles.rawJson"), json);
-        if (edited is null)
+        var owner = Window;
+        if (_config is null || _editingProfile is null || owner is null)
             return;
         try
         {
+            if (!await Dialogs.ConfirmAsync(owner, Loc.T("profiles.rawSecretTitle"),
+                    Loc.T("profiles.rawSecretBody"), "ui.open"))
+                return;
+            if (_disposed || _config is null || _editingProfile is null)
+                return;
+            var json = ConfigJson.Serialize(_config);
+            var edited = await Dialogs.JsonAsync(owner, Loc.T("profiles.rawJson"), json);
+            if (_disposed || edited is null || _editingProfile is null)
+                return;
             var parsed = ConfigJson.Parse(edited);
             ProfileStore.Save(_editingProfile, parsed);
             _dirty = false;
             if (_editingProfile == AppHost.CurrentProfileName)
                 AppHost.ReloadCurrent();
-            LoadEditor(_editingProfile);
+            else
+                LoadEditor(_editingProfile);
         }
         catch (Exception ex)
         {
-            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), Loc.F("profiles.rawInvalid", ex.Message));
+            Diag.Exception("ProfilesPage.ShowRawJson", ex);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), Loc.F("profiles.rawInvalid", ex.Message));
         }
     }
 
-    private async void ShowValidation()
+    private async Task ShowValidationAsync()
     {
-        if (_config is null || Window is null)
+        var owner = Window;
+        if (_config is null || owner is null)
             return;
-        var issues = ConfigValidator.Validate(_config, AppHost.CoreDirectory);
-        if (issues.Count == 0)
+        try
         {
-            await Dialogs.InfoAsync(Window, Loc.T("profiles.validationTitle"), Loc.T("v.ok"));
-            return;
+            var issues = ConfigValidator.Validate(_config, AppHost.CoreDirectory);
+            if (issues.Count == 0)
+            {
+                await Dialogs.InfoAsync(owner, Loc.T("profiles.validationTitle"), Loc.T("v.ok"));
+                return;
+            }
+            var text = string.Join("\n\n", issues.Select(i =>
+                (i.Severity == IssueSeverity.Error ? "[error] " : "[warn] ") + i.Message + "\n    " + i.Path));
+            await Dialogs.InfoAsync(owner, Loc.T("profiles.validationTitle"), text);
         }
-        var text = string.Join("\n\n", issues.Select(i =>
-            (i.Severity == IssueSeverity.Error ? "[error] " : "[warn] ") + i.Message + "\n    " + i.Path));
-        await Dialogs.InfoAsync(Window, Loc.T("profiles.validationTitle"), text);
+        catch (Exception ex)
+        {
+            Diag.Exception("ProfilesPage.ShowValidation", ex);
+        }
     }
 
     private void SyncSets()
@@ -699,12 +849,18 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
         _saveTimer.Stop();
         _validationTimer.Stop();
-        if (_dirty)
-            SaveNow();
         CfgObject.AnyChanged -= OnConfigChanged;
         AppHost.ProfileChanged -= OnProfileChanged;
         AppHost.ProfilesChanged -= OnProfilesChanged;
+        AppHost.RestartNeededChanged -= OnRestartStateChanged;
+        AppHost.Core.StateChanged -= OnRestartStateChanged;
+        _form.ClearSubscriptions();
+        if (_dirty)
+            SaveNow();
     }
 }

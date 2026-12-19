@@ -14,6 +14,7 @@ public static class StartupService
 {
     public const string ValueName = "ShadowsocksGoGui";
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string StartupApprovedKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
     public static bool IsSupported => OperatingSystem.IsWindows() && PortableExePath.Length > 0;
 
@@ -30,7 +31,10 @@ public static class StartupService
 
     public static string BuildCommand(bool startMinimized)
     {
-        var command = $"\"{PortableExePath}\"";
+        var exe = PortableExePath;
+        if (exe.Length == 0)
+            return "";
+        var command = $"\"{exe}\"";
         return startMinimized ? command + " --minimized" : command;
     }
 
@@ -43,12 +47,43 @@ public static class StartupService
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false);
-                return key?.GetValue(ValueName) is string value && value.Length > 0;
+                if (key?.GetValue(ValueName) is not string value || value.Length == 0)
+                    return false;
+                return !IsDisabledByStartupApproved();
             }
             catch
             {
                 return false;
             }
+        }
+    }
+
+    private static bool IsDisabledByStartupApproved()
+    {
+        try
+        {
+            using var approved = Registry.CurrentUser.OpenSubKey(StartupApprovedKeyPath, false);
+            if (approved?.GetValue(ValueName) is byte[] { Length: > 0 } data)
+            {
+                // Windows encodes enabled entries with an even leading byte (0x02/0x06) and disabled with odd (0x03/0x07).
+                return (data[0] & 1) != 0;
+            }
+        }
+        catch
+        {
+        }
+        return false;
+    }
+
+    private static void ClearStartupApprovedDisabled()
+    {
+        try
+        {
+            using var approved = Registry.CurrentUser.OpenSubKey(StartupApprovedKeyPath, true);
+            approved?.DeleteValue(ValueName, false);
+        }
+        catch
+        {
         }
     }
 
@@ -74,7 +109,7 @@ public static class StartupService
     {
         if (!OperatingSystem.IsWindows())
             return (false, "Windows startup registration is only available on Windows.");
-        if (PortableExePath.Length == 0)
+        if (enabled && PortableExePath.Length == 0)
             return (false, "Use the portable ShadowsocksGoGui.exe build to enable startup.");
 
         try
@@ -85,12 +120,14 @@ public static class StartupService
                 if (key is null)
                     return (false, "Unable to open the current-user Run registry key.");
                 key.SetValue(ValueName, BuildCommand(startMinimized), RegistryValueKind.String);
+                ClearStartupApprovedDisabled();
             }
             else
             {
                 using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true);
                 if (key is not null && key.GetValue(ValueName) is not null)
                     key.DeleteValue(ValueName, false);
+                ClearStartupApprovedDisabled();
             }
             return (true, "");
         }

@@ -10,17 +10,17 @@ internal static class Program
     public static void Main(string[] args)
     {
         StartupOptions.Parse(args);
-        StartupDiagnostics.Install();
-
-        if (!SingleInstanceService.TryAcquire())
-        {
-            if (!SingleInstanceService.NotifyExistingInstance())
-                Diag.Log("SingleInstance: existing instance could not be activated");
-            return;
-        }
 
         try
         {
+            if (!SingleInstanceService.TryAcquire())
+            {
+                if (!SingleInstanceService.NotifyExistingInstance())
+                    Diag.Log("SingleInstance: existing instance could not be activated");
+                return;
+            }
+
+            StartupDiagnostics.Install();
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
         catch (Exception ex)

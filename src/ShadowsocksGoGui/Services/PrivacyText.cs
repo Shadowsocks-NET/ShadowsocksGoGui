@@ -38,22 +38,45 @@ public static class PrivacyText
         return Path.GetFileName(source);
     }
 
+    private static readonly Regex AnyHttpUrl = new(
+        @"https?://[^\s""'<>]+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     /// <summary>Replaces every occurrence of a secret (usually the subscription URL) in text.</summary>
     public static string Scrub(string secret, string text)
     {
         if (string.IsNullOrEmpty(secret) || string.IsNullOrEmpty(text))
             return text;
-        return text.Replace(secret, RedactUrl(secret), StringComparison.Ordinal);
+
+        var redacted = RedactUrl(secret);
+        var result = text.Replace(secret, redacted, StringComparison.Ordinal);
+        var trimmed = secret.Trim();
+        if (trimmed.Length > 0 && !string.Equals(trimmed, secret, StringComparison.Ordinal))
+            result = result.Replace(trimmed, redacted, StringComparison.Ordinal);
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        {
+            var canonical = uri.AbsoluteUri;
+            if (!string.Equals(canonical, secret, StringComparison.Ordinal))
+                result = result.Replace(canonical, redacted, StringComparison.Ordinal);
+        }
+
+        // Also redact any redirected or canonicalized HTTP(S) URLs present in the error message.
+        return AnyHttpUrl.Replace(result, static match =>
+        {
+            var raw = match.Value.TrimEnd('.', ',', ';', ')', ']', '\'');
+            var trailing = match.Value[raw.Length..];
+            return RedactUrl(raw) + trailing;
+        });
     }
 
     // zap's console encoder emits either JSON ("targetAddress":"host:port") or
     // key=value pairs (targetAddress=host:port) depending on the encoder config.
     private static readonly Regex TargetAddress = new(
-        @"(?<prefix>""?targetAddress""?\s*[:=]\s*)(?:""[^""]*""|[^\s,}]+)",
+        @"(?<prefix>""?targetAddress""?\s*[:=]\s*)(?:""(?:\\.|[^""\\])*""|[^\s,}]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex Username = new(
-        @"(?<prefix>""?username""?\s*[:=]\s*)(?:""[^""]*""|[^\s,}]+)",
+        @"(?<prefix>""?username""?\s*[:=]\s*)(?:""(?:\\.|[^""\\])*""|[^\s,}]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>Removes destination host names and usernames from a core log line.</summary>

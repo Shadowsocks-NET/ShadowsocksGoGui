@@ -30,6 +30,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     private readonly Button _addGroupButton;
     private string? _selectedId;
     private bool _busy;
+    private bool _disposed;
 
     public SubscriptionsPage()
     {
@@ -38,13 +39,26 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
 
         var listCard = new Border { Width = 350, Margin = new Thickness(0, 0, 14, 0), Padding = new Thickness(14) };
         listCard.Classes.Add("card");
-        var left = new StackPanel { Spacing = 8 };
-        left.Children.Add(UiKit.Key("subs.title", "sectionTitle"));
-        left.Children.Add(UiKit.Caption(Loc.T("subs.noteLegacy")));
-        left.Children.Add(new ScrollViewer { Content = _listHost, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        var left = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
+        var leftTitle = UiKit.Key("subs.title", "sectionTitle");
+        var leftNote = UiKit.Caption(Loc.T("subs.noteLegacy"));
+        leftNote.Margin = new Thickness(0, 4, 0, 8);
+        var listScroll = new ScrollViewer
+        {
+            Content = _listHost,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Margin = new Thickness(0, 0, 0, 8),
+        };
         var leftActions = new WrapPanel();
         leftActions.Children.Add(Pad(UiKit.Button("subs.add", () => _ = AddAsync(), "primary")));
         leftActions.Children.Add(Pad(UiKit.Button("subs.updateAll", () => _ = UpdateAllAsync(), "ghost")));
+        Grid.SetRow(leftTitle, 0);
+        Grid.SetRow(leftNote, 1);
+        Grid.SetRow(listScroll, 2);
+        Grid.SetRow(leftActions, 3);
+        left.Children.Add(leftTitle);
+        left.Children.Add(leftNote);
+        left.Children.Add(listScroll);
         left.Children.Add(leftActions);
         listCard.Child = left;
 
@@ -60,11 +74,23 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         importRow.Children.Add(Pad(_addGroupButton));
         importRow.Children.Add(Pad(UiKit.Button("subs.createProfile", () => CreateProfile(), "link")));
 
-        var right = UiKit.Card(UiKit.Stack(8,
-            detailHeader,
-            importRow,
-            UiKit.Separator(),
-            new ScrollViewer { Content = _nodesHost, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }));
+        var rightGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*") };
+        var sep = UiKit.Separator();
+        var nodesScroll = new ScrollViewer
+        {
+            Content = _nodesHost,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+        Grid.SetRow(detailHeader, 0);
+        Grid.SetRow(importRow, 1);
+        Grid.SetRow(sep, 2);
+        Grid.SetRow(nodesScroll, 3);
+        rightGrid.Children.Add(detailHeader);
+        rightGrid.Children.Add(importRow);
+        rightGrid.Children.Add(sep);
+        rightGrid.Children.Add(nodesScroll);
+        var right = UiKit.Card(rightGrid);
+        right.Margin = new Thickness(0);
 
         var columns = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
         Grid.SetColumn(listCard, 0);
@@ -72,16 +98,16 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         columns.Children.Add(listCard);
         columns.Children.Add(right);
 
-        var root = new StackPanel { Spacing = 0 };
-        root.Children.Add(UiKit.PageHeader("subs.title", "subs.subtitle"));
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*") };
+        var header = UiKit.PageHeader("subs.title", "subs.subtitle");
+        _status.Margin = new Thickness(0, 0, 0, 8);
+        Grid.SetRow(header, 0);
+        Grid.SetRow(_status, 1);
+        Grid.SetRow(columns, 2);
+        root.Children.Add(header);
         root.Children.Add(_status);
         root.Children.Add(columns);
-        Content = new ScrollViewer
-        {
-            Content = root,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Padding = new Thickness(0, 0, 8, 0),
-        };
+        Content = root;
 
         SubscriptionService.Changed += OnChanged;
         AppHost.ProfilesChanged += OnProfilesChanged;
@@ -98,9 +124,19 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         return c;
     }
 
-    private void OnChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(Rebuild);
+    private void OnChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                Rebuild();
+        });
 
-    private void OnProfilesChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(ReloadTargets);
+    private void OnProfilesChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                ReloadTargets();
+        });
 
     private void ReloadTargets()
     {
@@ -155,7 +191,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
                 BorderBrush = new SolidColorBrush(selected ? (UiKit.IsDark ? Color.Parse("#3B6FD4") : Color.Parse("#B9CFF9")) : Colors.Transparent),
                 BorderThickness = new Thickness(1),
                 Margin = new Thickness(0, 0, 0, 2),
-                Cursor = new Cursor(StandardCursorType.Hand),
+                Cursor = UiKit.HandCursor,
             };
             card.PointerPressed += (_, _) =>
             {
@@ -189,6 +225,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         {
             _detailTitle.Text = Loc.T("subs.title");
             _detailMetaHost.Children.Clear();
+            _detailMeta.ClearValue(TextBlock.ForegroundProperty);
             _detailMeta.Text = Loc.T("subs.subtitle");
             _detailMetaHost.Children.Add(_detailMeta);
             _nodesHost.Children.Add(UiKit.Empty("subs.noNodes"));
@@ -285,15 +322,16 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
 
     private async Task AddAsync()
     {
-        if (Window is null)
+        var owner = Window;
+        if (_busy || owner is null)
             return;
         if (SubscriptionService.IsReadOnly)
         {
             _status.Text = SubscriptionService.LoadError;
             return;
         }
-        var result = await Dialogs.SubscriptionAsync(Window, "dialog.addSubscription");
-        if (result is null)
+        var result = await Dialogs.SubscriptionAsync(owner, "dialog.addSubscription");
+        if (_disposed || result is null)
             return;
         if (!SafeHttp.TryParseHttps(result.Value.Url, out _, out _))
         {
@@ -304,14 +342,26 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         if (info is null)
         {
             _status.Text = SubscriptionService.SaveError;
-            Rebuild();
             return;
         }
         _selectedId = info.Id;
+        _busy = true;
         _status.Text = Loc.T("ui.loading");
-        var (ok, message) = await SubscriptionService.UpdateAsync(info);
-        _status.Text = ok ? message : Loc.F("rules.downloadFailed", message);
-        Rebuild();
+        try
+        {
+            var (ok, message) = await SubscriptionService.UpdateAsync(info);
+            if (!_disposed)
+                _status.Text = ok ? message : Loc.F("rules.downloadFailed", message);
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                _status.Text = Loc.F("rules.downloadFailed", ex.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private async Task UpdateAsync(SubscriptionInfo info)
@@ -324,18 +374,23 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             return;
         }
         _busy = true;
+        _selectedId = info.Id;
         _status.Text = Loc.F("subs.updating", info.Name);
         try
         {
             var (ok, message) = await SubscriptionService.UpdateAsync(info);
-            _status.Text = ok ? message : Loc.F("rules.downloadFailed", message);
+            if (!_disposed)
+                _status.Text = ok ? message : Loc.F("rules.downloadFailed", message);
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                _status.Text = Loc.F("rules.downloadFailed", ex.Message);
         }
         finally
         {
             _busy = false;
         }
-        _selectedId = info.Id;
-        Rebuild();
     }
 
     private async Task UpdateAllAsync()
@@ -350,28 +405,42 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         _busy = true;
         var okCount = 0;
         var failCount = 0;
-        foreach (var info in SubscriptionService.All())
+        try
         {
-            _status.Text = Loc.F("subs.updating", info.Name);
-            var (ok, _) = await SubscriptionService.UpdateAsync(info);
-            if (ok) okCount++; else failCount++;
+            foreach (var info in SubscriptionService.All().ToArray())
+            {
+                if (_disposed)
+                    return;
+                _status.Text = Loc.F("subs.updating", info.Name);
+                var (ok, _) = await SubscriptionService.UpdateAsync(info);
+                if (ok) okCount++; else failCount++;
+            }
+            if (!_disposed)
+                _status.Text = Loc.F("rules.downloadAllDone", okCount, failCount);
         }
-        _status.Text = Loc.F("rules.downloadAllDone", okCount, failCount);
-        _busy = false;
-        Rebuild();
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                _status.Text = Loc.F("rules.downloadFailed", ex.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private async Task EditAsync(SubscriptionInfo info)
     {
-        if (Window is null)
+        var owner = Window;
+        if (_busy || owner is null)
             return;
         if (SubscriptionService.IsReadOnly)
         {
             _status.Text = SubscriptionService.LoadError;
             return;
         }
-        var result = await Dialogs.SubscriptionAsync(Window, "dialog.editSubscription", info.Name, info.Url);
-        if (result is null)
+        var result = await Dialogs.SubscriptionAsync(owner, "dialog.editSubscription", info.Name, info.Url);
+        if (_disposed || result is null)
             return;
         if (!SafeHttp.TryParseHttps(result.Value.Url, out _, out _))
         {
@@ -391,12 +460,12 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             Rebuild();
             return;
         }
-        Rebuild();
     }
 
     private async Task DeleteAsync(SubscriptionInfo info)
     {
-        if (Window is null)
+        var owner = Window;
+        if (_busy || owner is null)
             return;
         if (SubscriptionService.IsReadOnly)
         {
@@ -405,7 +474,9 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         }
         if (AppHost.Settings.ConfirmDestructiveActions)
         {
-            if (!await Dialogs.ConfirmAsync(Window, Loc.T("ui.confirmDeleteTitle"), Loc.F("subs.deleteConfirm", info.Name)))
+            if (!await Dialogs.ConfirmAsync(owner, Loc.T("ui.confirmDeleteTitle"), Loc.F("subs.deleteConfirm", info.Name)))
+                return;
+            if (_disposed)
                 return;
         }
         if (!SubscriptionService.Delete(info))
@@ -415,7 +486,6 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             return;
         }
         _selectedId = null;
-        Rebuild();
     }
 
     private void AddNodes(bool createGroup)
@@ -449,12 +519,15 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         var name = ProfileStore.UniqueName(info.Name);
         var created = SubscriptionService.CreateProfileFromSubscription(info, name);
         AppHost.NotifyProfilesChanged();
-        AppHost.SelectProfile(created, force: true);
+        // Do not switch the active profile out from under a running core.
+        if (AppHost.CurrentProfileName is null && !AppHost.Core.IsRunning)
+            AppHost.SelectProfile(created, force: true);
         _status.Text = Loc.F("subs.profileCreated", created);
     }
 
     public void Dispose()
     {
+        _disposed = true;
         SubscriptionService.Changed -= OnChanged;
         AppHost.ProfilesChanged -= OnProfilesChanged;
         AppHost.ProfileChanged -= OnProfilesChanged;

@@ -20,18 +20,27 @@ public static class AppHost
     public static string? CurrentProfileName { get; private set; }
     public static ConfigFile? CurrentConfig { get; private set; }
     public static string? LoadError { get; private set; }
+    public static bool ActiveProfileModifiedWhileRunning { get; private set; }
 
     public static event EventHandler? ProfileChanged;
     public static event EventHandler? ProfilesChanged;
     public static event EventHandler? UiSettingsChanged;
     public static event EventHandler? TraySettingsChanged;
+    public static event EventHandler? RestartNeededChanged;
 
     public static void Initialize()
     {
         // Before any HTTP request: outbound GUI requests resolve the running core's
-        // local HTTP listener per request instead of the cached system proxy.
-        CoreWebProxy.Resolver = () => Core.IsRunning ? SystemProxyService.ResolveHttpProxyUri(CurrentConfig) : null;
+        // local HTTP listener snapshot without touching mutable UI config collections.
+        CoreWebProxy.Resolver = () => Core.ActiveHttpProxyUri;
+        SystemProxyService.BypassProvider = () => Settings.SystemProxyBypass;
+        Core.StateChanged += (_, _) =>
+        {
+            if (!Core.IsRunning)
+                ClearRestartNeeded();
+        };
         AppPaths.EnsureCreated();
+        SystemProxyService.RestoreOrphanedSnapshot();
         Settings = AppSettingsStore.Load();
         Core.ConfigureFileLogging(Settings.CoreLogToFile, Settings.CoreLogRetentionDays);
         Loc.SetLanguage(string.IsNullOrWhiteSpace(Settings.Language) ? Loc.ZhHans : Settings.Language);
@@ -156,7 +165,25 @@ public static class AppHost
             LoadError = ex.Message;
         }
         ChoiceHub.Attach(CurrentConfig);
+        if (Core.IsRunning)
+            MarkActiveProfileModified();
         ProfileChanged?.Invoke(null, EventArgs.Empty);
+    }
+
+    public static void MarkActiveProfileModified()
+    {
+        if (!Core.IsRunning || ActiveProfileModifiedWhileRunning)
+            return;
+        ActiveProfileModifiedWhileRunning = true;
+        RestartNeededChanged?.Invoke(null, EventArgs.Empty);
+    }
+
+    public static void ClearRestartNeeded()
+    {
+        if (!ActiveProfileModifiedWhileRunning)
+            return;
+        ActiveProfileModifiedWhileRunning = false;
+        RestartNeededChanged?.Invoke(null, EventArgs.Empty);
     }
 
     public static void NotifyProfilesChanged() => ProfilesChanged?.Invoke(null, EventArgs.Empty);
@@ -201,6 +228,8 @@ public static class AppHost
         if (!ProfileStore.Delete(name))
             return false;
 
+        if (string.Equals(Settings.StartupProfile, name, StringComparison.Ordinal))
+            Settings.StartupProfile = "";
         if (wasCurrent)
         {
             var remaining = ProfileStore.List().Where(p => !p.IsBroken).Select(p => p.Name).ToList();
@@ -222,6 +251,8 @@ public static class AppHost
         }
 
         var renamed = ProfileStore.Rename(oldName, newName);
+        if (string.Equals(Settings.StartupProfile, oldName, StringComparison.Ordinal))
+            Settings.StartupProfile = renamed;
         if (CurrentProfileName == oldName)
             SelectProfile(renamed, force: true, saveCurrent: false);
         NotifyProfilesChanged();

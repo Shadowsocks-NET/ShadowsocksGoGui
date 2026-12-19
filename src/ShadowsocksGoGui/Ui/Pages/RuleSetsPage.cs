@@ -21,6 +21,8 @@ public sealed class RuleSetsPage : UserControl, IDisposable
     private readonly StackPanel _domainHost = new() { Spacing = 2 };
     private readonly StackPanel _prefixHost = new() { Spacing = 2 };
     private readonly TextBlock _status = UiKit.Text("", "caption", wrap: true);
+    private bool _busy;
+    private bool _disposed;
 
     public RuleSetsPage()
     {
@@ -54,7 +56,12 @@ public sealed class RuleSetsPage : UserControl, IDisposable
 
     private Window? Window => TopLevel.GetTopLevel(this) as Window;
 
-    private void OnLibraryChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(Rebuild);
+    private void OnLibraryChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                Rebuild();
+        });
 
     private Control BuildColumn(string titleKey, string kind, StackPanel host)
     {
@@ -111,7 +118,7 @@ public sealed class RuleSetsPage : UserControl, IDisposable
             : Loc.F("rules.updatedAt", info.LastUpdated.Value.ToString("yyyy-MM-dd HH:mm"))));
 
         var path = UiKit.Text(info.Path, "caption", wrap: true);
-        path.Cursor = new Cursor(StandardCursorType.Hand);
+        path.Cursor = UiKit.HandCursor;
         path.PointerPressed += (_, _) => AppHost.OpenInExplorer(Path.GetDirectoryName(info.Path) ?? AppPaths.RulesDir);
         meta.Children.Add(path);
 
@@ -147,25 +154,29 @@ public sealed class RuleSetsPage : UserControl, IDisposable
 
     private async Task CreateSetAsync(string kind)
     {
-        if (Window is null)
+        var owner = Window;
+        if (owner is null)
             return;
-        var result = await Dialogs.RuleSetAsync(Window, kind, "rules.newSet");
-        if (result is not { } created)
+        var result = await Dialogs.RuleSetAsync(owner, kind, "rules.newSet");
+        if (_disposed || result is not { } created)
             return;
         try
         {
             var info = RuleSetService.CreateEmpty(kind, created.Name, created.Format);
             _status.Text = Loc.F("rules.downloadSuccess", info.Name, "0");
-            Rebuild();
         }
         catch (Exception ex)
         {
-            await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
         }
     }
 
     private async Task ImportAsync(string kind)
     {
+        if (_busy)
+            return;
+        var owner = Window;
         var top = TopLevel.GetTopLevel(this);
         if (top?.StorageProvider is null)
             return;
@@ -178,72 +189,115 @@ public sealed class RuleSetsPage : UserControl, IDisposable
                 new FilePickerFileType(Loc.T("ui.fileFilterText")) { Patterns = new[] { "*.txt", "*.*" } },
             },
         });
-        if (files.Count == 0)
+        if (_disposed || files.Count == 0)
             return;
         var path = files[0].TryGetLocalPath() ?? files[0].Path.ToString();
         var name = Path.GetFileNameWithoutExtension(path);
+        _busy = true;
         try
         {
             var (ok, message) = await RuleSetService.ImportAsync(kind, name, path, "auto");
-            _status.Text = ok ? Loc.F("rules.downloadSuccess", name, message) : Loc.F("rules.downloadFailed", message);
-            Rebuild();
+            if (!_disposed)
+                _status.Text = ok ? Loc.F("rules.downloadSuccess", name, message) : Loc.F("rules.downloadFailed", message);
         }
         catch (Exception ex)
         {
-            _status.Text = Loc.F("rules.downloadFailed", ex.Message);
-            if (Window is not null)
-                await Dialogs.InfoAsync(Window, Loc.T("ui.error"), ex.Message);
+            if (!_disposed)
+            {
+                _status.Text = Loc.F("rules.downloadFailed", ex.Message);
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
+            }
+        }
+        finally
+        {
+            _busy = false;
         }
     }
 
     private async Task UpdateAsync(RuleSetInfo info)
     {
+        if (_busy)
+            return;
         if (string.IsNullOrWhiteSpace(info.SourceUrl))
         {
             await EditAsync(info);
-            if (string.IsNullOrWhiteSpace(info.SourceUrl))
+            if (_disposed || string.IsNullOrWhiteSpace(info.SourceUrl))
                 return;
         }
-        _status.Text = Loc.F("rules.downloading", info.Name);
-        var (ok, message) = await RuleSetService.DownloadAsync(info);
-        _status.Text = ok
-            ? Loc.F("rules.downloadSuccess", info.Name, message)
-            : Loc.F("rules.downloadFailed", message);
-        Rebuild();
+        _busy = true;
+        try
+        {
+            _status.Text = Loc.F("rules.downloading", info.Name);
+            var (ok, message) = await RuleSetService.DownloadAsync(info);
+            if (!_disposed)
+                _status.Text = ok
+                    ? Loc.F("rules.downloadSuccess", info.Name, message)
+                    : Loc.F("rules.downloadFailed", message);
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                _status.Text = Loc.F("rules.downloadFailed", ex.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private async Task EditAsync(RuleSetInfo info)
     {
-        if (Window is null)
+        var owner = Window;
+        if (owner is null)
             return;
-        var result = await Dialogs.RuleSetSourceAsync(Window, info.Name, info.SourceUrl, info.Format);
-        if (result is null)
-            return;
-        info.SourceUrl = result.Value.Url;
-        info.Format = result.Value.Format;
-        RuleSetService.Save();
-        Rebuild();
+        try
+        {
+            var result = await Dialogs.RuleSetSourceAsync(owner, info.Name, info.SourceUrl, info.Format, info.Kind);
+            if (_disposed || result is null)
+                return;
+            info.SourceUrl = result.Value.Url;
+            info.Format = result.Value.Format;
+            RuleSetService.Save();
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("RuleSetsPage.Edit", ex);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
+        }
     }
 
     private async Task PreviewAsync(RuleSetInfo info)
     {
-        if (Window is null)
+        var owner = Window;
+        if (owner is null)
             return;
         var text = RuleSetService.Preview(info, 60);
-        await Dialogs.InfoAsync(Window, Loc.F("rules.previewTitle") + " · " + info.Name, text);
+        await Dialogs.InfoAsync(owner, Loc.F("rules.previewTitle") + " · " + info.Name, text);
     }
 
     private async Task DeleteAsync(RuleSetInfo info)
     {
-        if (Window is null)
+        var owner = Window;
+        if (owner is null)
             return;
-        if (AppHost.Settings.ConfirmDestructiveActions)
+        try
         {
-            if (!await Dialogs.ConfirmAsync(Window, Loc.T("ui.confirmDeleteTitle"), Loc.F("rules.deleteConfirm", info.Name)))
-                return;
+            if (AppHost.Settings.ConfirmDestructiveActions)
+            {
+                if (!await Dialogs.ConfirmAsync(owner, Loc.T("ui.confirmDeleteTitle"), Loc.F("rules.deleteConfirm", info.Name)))
+                    return;
+                if (_disposed)
+                    return;
+            }
+            RuleSetService.Delete(info);
         }
-        RuleSetService.Delete(info);
-        Rebuild();
+        catch (Exception ex)
+        {
+            Diag.Exception("RuleSetsPage.Delete", ex);
+            if (!_disposed)
+                await Dialogs.InfoAsync(owner, Loc.T("ui.error"), ex.Message);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -294,6 +348,9 @@ public sealed class RuleSetsPage : UserControl, IDisposable
 
     private async Task DownloadPresetAsync(RulePreset preset)
     {
+        if (_busy)
+            return;
+        _busy = true;
         try
         {
             var existing = RuleSetService.Find(preset.Kind, preset.Name);
@@ -310,19 +367,25 @@ public sealed class RuleSetsPage : UserControl, IDisposable
             info.SourceUrl = preset.Url;
             _status.Text = Loc.F("rules.downloading", info.Name);
             var (ok, message) = await RuleSetService.DownloadAsync(info);
-            _status.Text = ok
-                ? Loc.F("rules.downloadSuccess", info.Name, message)
-                : Loc.F("rules.downloadFailed", message);
-            Rebuild();
+            if (!_disposed)
+                _status.Text = ok
+                    ? Loc.F("rules.downloadSuccess", info.Name, message)
+                    : Loc.F("rules.downloadFailed", message);
         }
         catch (Exception ex)
         {
-            _status.Text = Loc.F("rules.downloadFailed", ex.Message);
+            if (!_disposed)
+                _status.Text = Loc.F("rules.downloadFailed", ex.Message);
+        }
+        finally
+        {
+            _busy = false;
         }
     }
 
     public void Dispose()
     {
+        _disposed = true;
         RuleSetService.Changed -= OnLibraryChanged;
     }
 }

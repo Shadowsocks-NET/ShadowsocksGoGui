@@ -26,6 +26,8 @@ public sealed class AppSettings : ObservableObject
     private bool _autoStartAtLogin;
     private bool _autoConnectOnStartup;
     private bool _syncSystemProxy = OperatingSystem.IsWindows();
+    private string _systemProxyBypass = "";
+    private bool _autoRestartCoreOnCrash = true;
     private string _startupProfileMode = "last";
     private string _startupProfile = "";
     private bool _coreLogToFile = true;
@@ -48,6 +50,8 @@ public sealed class AppSettings : ObservableObject
     public bool AutoStartAtLogin { get => _autoStartAtLogin; set { if (SetProperty(ref _autoStartAtLogin, value)) AppSettingsStore.RequestSave(); } }
     public bool AutoConnectOnStartup { get => _autoConnectOnStartup; set { if (SetProperty(ref _autoConnectOnStartup, value)) AppSettingsStore.RequestSave(); } }
     public bool SyncSystemProxy { get => _syncSystemProxy; set { if (SetProperty(ref _syncSystemProxy, value)) AppSettingsStore.RequestSave(); } }
+    public string SystemProxyBypass { get => _systemProxyBypass; set { if (SetProperty(ref _systemProxyBypass, value ?? "")) AppSettingsStore.RequestSave(); } }
+    public bool AutoRestartCoreOnCrash { get => _autoRestartCoreOnCrash; set { if (SetProperty(ref _autoRestartCoreOnCrash, value)) AppSettingsStore.RequestSave(); } }
     public string StartupProfileMode { get => _startupProfileMode; set { if (SetProperty(ref _startupProfileMode, value ?? "last")) AppSettingsStore.RequestSave(); } }
     public string StartupProfile { get => _startupProfile; set { if (SetProperty(ref _startupProfile, value ?? "")) AppSettingsStore.RequestSave(); } }
 
@@ -66,33 +70,58 @@ public static class AppSettingsStore
 {
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
     private static readonly object Gate = new();
+    private static readonly object IoGate = new();
     private static AppSettings? _current;
     private static string? _pending;
     private static System.Threading.Timer? _timer;
+    private static int _suppressSaveDepth;
 
     public static AppSettings Load()
     {
         AppPaths.EnsureCreated();
+        AppSettings? loaded = null;
+        var fileExisted = File.Exists(AppPaths.SettingsFile);
+
+        Interlocked.Increment(ref _suppressSaveDepth);
         try
         {
-            if (File.Exists(AppPaths.SettingsFile))
+            if (fileExisted)
+                loaded = TryRead(AppPaths.SettingsFile);
+            if (loaded is null)
             {
-                var text = File.ReadAllText(AppPaths.SettingsFile);
-                _current = JsonSerializer.Deserialize<AppSettings>(text, Options) ?? new AppSettings();
+                var backupPath = AppPaths.SettingsFile + ".bak";
+                if (File.Exists(backupPath))
+                    loaded = TryRead(backupPath);
             }
-            else
-            {
-                _current = new AppSettings();
-            }
+
+            _current = loaded ?? new AppSettings();
+            if (string.IsNullOrEmpty(_current.Language))
+                _current.Language = DetectDefaultLanguage();
         }
-        catch
+        finally
         {
-            _current = new AppSettings();
+            Interlocked.Decrement(ref _suppressSaveDepth);
         }
 
-        if (string.IsNullOrEmpty(_current!.Language))
-            _current.Language = DetectDefaultLanguage();
+        // Only auto-save initial defaults when no settings file existed yet.
+        // If an existing file was unreadable/locked, do not overwrite it with defaults.
+        if (!fileExisted && loaded is null)
+            RequestSave();
         return _current;
+    }
+
+    private static AppSettings? TryRead(string path)
+    {
+        try
+        {
+            var text = File.ReadAllText(path);
+            return JsonSerializer.Deserialize<AppSettings>(text, Options);
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception($"AppSettingsStore.TryRead({Path.GetFileName(path)})", ex);
+            return null;
+        }
     }
 
     private static string DetectDefaultLanguage()
@@ -109,6 +138,9 @@ public static class AppSettingsStore
     /// </summary>
     public static void RequestSave()
     {
+        if (Volatile.Read(ref _suppressSaveDepth) > 0)
+            return;
+
         var current = _current;
         if (current is null)
             return;
@@ -136,26 +168,29 @@ public static class AppSettingsStore
     /// <summary>Writes any pending change immediately. Called from the shutdown path.</summary>
     public static void Flush()
     {
-        string? json;
-        lock (Gate)
+        lock (IoGate)
         {
-            json = _pending;
-            _pending = null;
-            _timer?.Change(Timeout.Infinite, Timeout.Infinite);
-        }
+            string? json;
+            lock (Gate)
+            {
+                json = _pending;
+                _pending = null;
+                _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+            }
 
-        if (json is null)
-            return;
+            if (json is null)
+                return;
 
-        try
-        {
-            AppPaths.EnsureCreated();
-            AtomicFile.WriteAllText(AppPaths.SettingsFile, json);
-            AppPaths.RestrictFile(AppPaths.SettingsFile);
-        }
-        catch (Exception ex)
-        {
-            Diag.Exception("AppSettingsStore.Flush", ex);
+            try
+            {
+                AppPaths.EnsureCreated();
+                AtomicFile.WriteAllText(AppPaths.SettingsFile, json);
+                AppPaths.RestrictFile(AppPaths.SettingsFile);
+            }
+            catch (Exception ex)
+            {
+                Diag.Exception("AppSettingsStore.Flush", ex);
+            }
         }
     }
 }

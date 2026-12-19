@@ -160,6 +160,56 @@ public class ConfigJsonTests
         Assert.True(socks5.GetProperty("futureSocks5Flag").GetBoolean());
     }
 
+    [Fact]
+    public void Serialize_OmitsUnusedProtocolSelectionInClientGroup()
+    {
+        var cfg = new ConfigFile();
+        var group = new ClientGroupConfig { Name = "tcp-only" };
+        group.Tcp.Clients.Add("c1");
+        cfg.ClientGroups.Add(group);
+
+        var json = ConfigJson.Serialize(cfg);
+        using var doc = JsonDocument.Parse(json);
+        var g = doc.RootElement.GetProperty("clientGroups")[0];
+
+        Assert.True(g.TryGetProperty("tcp", out _));
+        Assert.False(g.TryGetProperty("udp", out _));
+    }
+
+    [Fact]
+    public void Listeners_HaveProtocolAppropriateDefaultNetworks()
+    {
+        Assert.Equal("tcp", new TcpListenerConfig().Network);
+        Assert.Equal("udp", new UdpListenerConfig().Network);
+        Assert.Equal("unix", new UnixListenerConfig().Network);
+    }
+
+    [Fact]
+    public void Parse_StripsNullElementsAndSuppressesAnyChanged()
+    {
+        var fired = 0;
+        void Handler(object? _, EventArgs __) => Interlocked.Increment(ref fired);
+        CfgObject.AnyChanged += Handler;
+        try
+        {
+            const string json = """
+                {
+                  "servers": [null, { "name": "s1", "protocol": "socks5" }],
+                  "clients": [null]
+                }
+                """;
+            var cfg = ConfigJson.Parse(json);
+
+            Assert.Single(cfg.Servers);
+            Assert.Empty(cfg.Clients);
+            Assert.Equal(0, fired);
+        }
+        finally
+        {
+            CfgObject.AnyChanged -= Handler;
+        }
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public string Path { get; } = Directory.CreateTempSubdirectory("ssgo-tests-").FullName;

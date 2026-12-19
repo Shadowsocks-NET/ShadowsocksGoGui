@@ -26,6 +26,7 @@ public sealed class TrayIconController : IDisposable
     private readonly Func<Task> _startCore;
     private readonly Func<Task> _stopCore;
     private readonly Func<string, Task> _switchProfile;
+    private bool _actionBusy;
     private bool _disposed;
 
     public TrayIconController(
@@ -62,9 +63,10 @@ public sealed class TrayIconController : IDisposable
         menu.Items.Add(_profilesItem);
         menu.Items.Add(_exitItem);
 
+        using var iconStream = AssetLoader.Open(new Uri("avares://ShadowsocksGoGui/Assets/app.png"));
         _tray = new TrayIcon
         {
-            Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://ShadowsocksGoGui/Assets/app.png"))),
+            Icon = new WindowIcon(iconStream),
             Menu = menu,
             ToolTipText = BuildToolTipText(),
         };
@@ -175,8 +177,9 @@ public sealed class TrayIconController : IDisposable
 
     private async void RunMenuActionAsync(Func<Task> action)
     {
-        if (_disposed)
+        if (_disposed || _actionBusy)
             return;
+        _actionBusy = true;
         try
         {
             await action();
@@ -187,6 +190,7 @@ public sealed class TrayIconController : IDisposable
         }
         finally
         {
+            _actionBusy = false;
             UpdateState();
         }
     }

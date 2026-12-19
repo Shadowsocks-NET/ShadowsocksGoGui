@@ -12,7 +12,7 @@ namespace ShadowsocksGoGui.Ui;
 /// <summary>Small modal dialogs built in code so every label can follow the current UI language.</summary>
 public static class Dialogs
 {
-    private static Window BuildWindow(string title, Control content, double width = 440, double height = 320)
+    private static Window BuildWindow(string title, Control content, double width = 440, double height = 320, bool canResize = false)
     {
         var dark = UiKit.IsDark;
         return new Window
@@ -20,7 +20,7 @@ public static class Dialogs
             Title = title,
             Width = width,
             Height = height,
-            CanResize = false,
+            CanResize = canResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = new SolidColorBrush(dark ? Color.Parse("#191C22") : Colors.White),
             Content = new Border
@@ -67,6 +67,8 @@ public static class Dialogs
 
     public static async Task<string?> PromptAsync(Window? owner, string title, string label, string initial = "", string? placeholder = null)
     {
+        if (owner is null)
+            return null;
         var box = new TextBox { Text = initial, PlaceholderText = placeholder ?? "", Classes = { "field" } };
         var content = DialogBody(title, null, UiKit.Text(label, "fieldLabel"), box);
         var result = "";
@@ -78,22 +80,26 @@ public static class Dialogs
         });
         ((StackPanel)content).Children.Add(row);
         box.AttachedToVisualTree += (_, _) => box.Focus();
-        var ok = await win.ShowDialog<bool?>(owner!);
+        var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
     }
 
     public static async Task<bool> ConfirmAsync(Window? owner, string title, string message, string okKey = "ui.delete")
     {
+        if (owner is null)
+            return false;
         var content = DialogBody(title, message);
         var win = BuildWindow(title, content, 420, 220);
         var row = ButtonRow(win, null, () => win.Close(true), okKey);
         ((StackPanel)content).Children.Add(row);
-        var ok = await win.ShowDialog<bool?>(owner!);
+        var ok = await win.ShowDialog<bool?>(owner);
         return ok == true;
     }
 
     public static async Task<(string Name, ProfileTemplate Template)?> NewProfileAsync(Window? owner)
     {
+        if (owner is null)
+            return null;
         var name = new TextBox { PlaceholderText = "my-profile", Classes = { "field" } };
         var options = new[]
         {
@@ -139,12 +145,14 @@ public static class Dialogs
             win.Close(true);
         }, "ui.create");
         ((StackPanel)content).Children.Add(row);
-        var ok = await win.ShowDialog<bool?>(owner!);
+        var ok = await win.ShowDialog<bool?>(owner);
         return ok == true && createdName is not null ? (createdName, chosen) : null;
     }
 
     public static async Task<(string Name, string Url)?> SubscriptionAsync(Window? owner, string titleKey, string name = "", string url = "")
     {
+        if (owner is null)
+            return null;
         var nameBox = new TextBox { Text = name, Classes = { "field" }, PlaceholderText = "My subscription" };
         var urlBox = new TextBox { Text = url, Classes = { "field" }, PlaceholderText = Loc.T("subs.urlPlaceholder") };
         var content = DialogBody(Loc.T(titleKey), null,
@@ -162,12 +170,14 @@ public static class Dialogs
             win.Close(true);
         });
         ((StackPanel)content).Children.Add(row);
-        var ok = await win.ShowDialog<bool?>(owner!);
+        var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
     }
 
     public static async Task<(string Name, string Format)?> RuleSetAsync(Window? owner, string kind, string titleKey)
     {
+        if (owner is null)
+            return null;
         var nameBox = new TextBox { Classes = { "field" }, PlaceholderText = kind == "domain" ? "my-domains" : "my-prefixes" };
         var formats = new[]
         {
@@ -192,18 +202,28 @@ public static class Dialogs
             win.Close(true);
         }, "ui.create");
         ((StackPanel)content).Children.Add(row);
-        var ok = await win.ShowDialog<bool?>(owner!);
+        var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
     }
 
-    public static async Task<(string Url, string Format)?> RuleSetSourceAsync(Window? owner, string name, string url, string format)
+    public static async Task<(string Url, string Format)?> RuleSetSourceAsync(
+        Window? owner, string name, string url, string format, string kind = "domain")
     {
+        if (owner is null)
+            return null;
         var urlBox = new TextBox { Text = url, Classes = { "field" }, PlaceholderText = Loc.T("rules.sourcePlaceholder") };
-        var formats = new[] { "auto", "v2ray", "ssgo" };
+        var formatItems = kind == "prefix"
+            ? new[] { ("auto", "choice.ruleFormat.auto"), ("cidr", "choice.ruleFormat.cidr"), ("ssgo", "choice.ruleFormat.ssgo") }
+            : new[] { ("auto", "choice.ruleFormat.auto"), ("v2ray", "choice.ruleFormat.v2ray"), ("ssgo", "choice.ruleFormat.ssgo") };
         var combo = new ComboBox { Classes = { "field" } };
-        foreach (var key in new[] { "choice.ruleFormat.auto", "choice.ruleFormat.v2ray", "choice.ruleFormat.ssgo" })
-            combo.Items.Add(Loc.T(key));
-        combo.SelectedIndex = Math.Max(0, Array.IndexOf(formats, format is "v2ray" or "ssgo" ? format : "auto"));
+        var selectedIndex = 0;
+        for (var i = 0; i < formatItems.Length; i++)
+        {
+            combo.Items.Add(Loc.T(formatItems[i].Item2));
+            if (string.Equals(formatItems[i].Item1, format, StringComparison.OrdinalIgnoreCase))
+                selectedIndex = i;
+        }
+        combo.SelectedIndex = selectedIndex;
 
         var content = DialogBody(name, Loc.T("rules.pathReadonly"),
             UiKit.Text(Loc.T("ui.sourceUrl"), "fieldLabel"), urlBox,
@@ -213,43 +233,64 @@ public static class Dialogs
         (string, string)? result = null;
         var row = ButtonRow(win, () => true, () =>
         {
-            var idx = Math.Max(0, combo.SelectedIndex);
-            result = ((urlBox.Text ?? "").Trim(), formats[idx]);
+            var idx = Math.Clamp(combo.SelectedIndex, 0, formatItems.Length - 1);
+            result = ((urlBox.Text ?? "").Trim(), formatItems[idx].Item1);
             win.Close(true);
         }, "ui.save");
         ((StackPanel)content).Children.Add(row);
-        var ok = await win.ShowDialog<bool?>(owner!);
+        var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
     }
 
     public static async Task<string?> JsonAsync(Window? owner, string title, string json)
     {
+        if (owner is null)
+            return null;
         var box = new TextBox
         {
             Text = json,
             AcceptsReturn = true,
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
             FontSize = 12,
-            Height = 520,
             TextWrapping = Avalonia.Media.TextWrapping.NoWrap,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
             Classes = { "field" },
         };
-        var scroll = new ScrollViewer { Content = box, Height = 520 };
-        var content = DialogBody(title, Loc.T("profiles.rawJsonHint"), scroll);
-        var win = BuildWindow(title, content, 780, 700);
+        var header = new StackPanel
+        {
+            Spacing = 6,
+            Margin = new Thickness(0, 0, 0, 10),
+            Children =
+            {
+                UiKit.Text(title, null, size: 18),
+                UiKit.Text(Loc.T("profiles.rawJsonHint"), "caption", wrap: true),
+            },
+        };
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        var win = BuildWindow(title, layout, 780, 700, canResize: true);
+        win.MinWidth = 520;
+        win.MinHeight = 420;
         string? result = null;
         var row = ButtonRow(win, () => true, () =>
         {
             result = box.Text;
             win.Close(true);
         }, "ui.applyRaw");
-        ((StackPanel)content).Children.Add(row);
-        var ok = await win.ShowDialog<bool?>(owner!);
+        Grid.SetRow(header, 0);
+        Grid.SetRow(box, 1);
+        Grid.SetRow(row, 2);
+        layout.Children.Add(header);
+        layout.Children.Add(box);
+        layout.Children.Add(row);
+        var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
     }
 
     public static async Task InfoAsync(Window? owner, string title, string text, string? subtitle = null)
     {
+        if (owner is null)
+            return;
         var box = new TextBox
         {
             Text = text,
@@ -258,16 +299,36 @@ public static class Dialogs
             TextWrapping = Avalonia.Media.TextWrapping.Wrap,
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
             FontSize = 12,
-            MinHeight = 100,
-            MaxHeight = 480,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
             Classes = { "field" },
         };
-        var content = DialogBody(title, subtitle, box);
-        var win = BuildWindow(title, content, 620, 380);
-        var close = new Button { Content = Loc.T("ui.close"), IsDefault = true, MinWidth = 88, HorizontalAlignment = HorizontalAlignment.Right };
+        var header = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 10) };
+        header.Children.Add(UiKit.Text(title, null, size: 18));
+        if (!string.IsNullOrEmpty(subtitle))
+            header.Children.Add(UiKit.Text(subtitle, "caption", wrap: true));
+
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        var win = BuildWindow(title, layout, 620, 380, canResize: true);
+        win.MinWidth = 420;
+        win.MinHeight = 240;
+        var close = new Button
+        {
+            Content = Loc.T("ui.close"),
+            IsDefault = true,
+            IsCancel = true,
+            MinWidth = 88,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 10, 0, 0),
+        };
         close.Click += (_, _) => win.Close(true);
-        ((StackPanel)content).Children.Add(close);
-        await win.ShowDialog<bool?>(owner!);
+        Grid.SetRow(header, 0);
+        Grid.SetRow(box, 1);
+        Grid.SetRow(close, 2);
+        layout.Children.Add(header);
+        layout.Children.Add(box);
+        layout.Children.Add(close);
+        await win.ShowDialog<bool?>(owner);
     }
 }
 

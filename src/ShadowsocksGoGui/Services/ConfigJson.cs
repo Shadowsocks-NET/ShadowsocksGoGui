@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -21,6 +22,10 @@ namespace ShadowsocksGoGui.Services;
 /// </summary>
 public static class ConfigJson
 {
+    private readonly record struct PropMeta(PropertyInfo Property, string JsonName, bool Required, bool IsIntOrString);
+
+    private static readonly ConcurrentDictionary<Type, PropMeta[]> PropCache = new();
+
     private static readonly JsonSerializerOptions ReadOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -43,9 +48,11 @@ public static class ConfigJson
 
     public static ConfigFile Parse(string text)
     {
+        using var _ = CfgObject.SuppressAnyChanged();
         var cfg = JsonSerializer.Deserialize<ConfigFile>(text, ReadOptions);
         if (cfg is null)
             throw new InvalidDataException("Configuration is empty.");
+        StripNullListItems(cfg);
         return cfg;
     }
 
@@ -56,9 +63,58 @@ public static class ConfigJson
         // Never write the file in place: the editor autosaves every 700 ms, so a crash or a
         // full disk during a plain WriteAllText would truncate a working profile.
         AtomicFile.WriteAllText(path, Serialize(config) + "\n");
+        AppPaths.RestrictFile(path);
     }
 
     public static ConfigFile Clone(ConfigFile config) => Parse(Serialize(config));
+
+    private static PropMeta[] GetProps(Type type) =>
+        PropCache.GetOrAdd(type, static t =>
+        {
+            var props = t.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            var list = new List<PropMeta>(props.Length);
+            foreach (var prop in props)
+            {
+                if (prop.GetCustomAttribute<JsonExtensionDataAttribute>() is not null)
+                    continue;
+                var name = prop.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name;
+                if (name is null)
+                    continue;
+                var required = prop.GetCustomAttribute<CfgRequiredAttribute>() is not null;
+                var isIntOrString = name is "owner" or "group";
+                list.Add(new PropMeta(prop, name, required, isIntOrString));
+            }
+            return list.ToArray();
+        });
+
+    private static void StripNullListItems(object? node)
+    {
+        if (node is null)
+            return;
+
+        if (node is IList list)
+        {
+            for (var i = list.Count - 1; i >= 0; i--)
+            {
+                if (list[i] is null)
+                    list.RemoveAt(i);
+                else
+                    StripNullListItems(list[i]);
+            }
+            return;
+        }
+
+        if (node is CfgObject)
+        {
+            foreach (var meta in GetProps(node.GetType()))
+            {
+                var pt = meta.Property.PropertyType;
+                if (pt.IsValueType || pt == typeof(string) || pt == typeof(JsonElement))
+                    continue;
+                StripNullListItems(meta.Property.GetValue(node));
+            }
+        }
+    }
 
     // -----------------------------------------------------------------------
     // Reflection -> JsonNode
@@ -77,13 +133,33 @@ public static class ConfigJson
                 return JsonValue.Create(s);
             case bool b:
                 return JsonValue.Create(b);
-            case byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal:
-                return JsonSerializer.SerializeToNode(value);
+            case byte v:
+                return JsonValue.Create(v);
+            case sbyte v:
+                return JsonValue.Create(v);
+            case short v:
+                return JsonValue.Create(v);
+            case ushort v:
+                return JsonValue.Create(v);
+            case int v:
+                return JsonValue.Create(v);
+            case uint v:
+                return JsonValue.Create(v);
+            case long v:
+                return JsonValue.Create(v);
+            case ulong v:
+                return JsonValue.Create(v);
+            case float v:
+                return JsonValue.Create(v);
+            case double v:
+                return JsonValue.Create(v);
+            case decimal v:
+                return JsonValue.Create(v);
             case Enum e:
                 return JsonValue.Create(e.ToString());
             case JsonNode n:
                 return n.DeepClone();
-            case IDictionary<string, JsonElement> extras:
+            case IDictionary<string, JsonElement>:
                 return null; // handled by the owning object
         }
 
@@ -95,40 +171,80 @@ public static class ConfigJson
             return arr;
         }
 
-        var obj = new JsonObject();
-        foreach (var prop in value.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
-        {
-            if (prop.GetCustomAttribute<JsonExtensionDataAttribute>() is not null)
-                continue;
-            var name = prop.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name;
-            if (name is null)
-                continue;
+        return SerializeObject(value, skipIfZero: false);
+    }
 
-            var v = prop.GetValue(value);
-            var required = prop.GetCustomAttribute<CfgRequiredAttribute>() is not null;
-            if (!required && IsZero(v))
-                continue;
+    private static JsonObject? SerializeObject(object value, bool skipIfZero)
+    {
+        if (skipIfZero && IsEffectivelyZeroSelection(value))
+            return null;
+
+        var obj = new JsonObject();
+        var hasNonZero = false;
+
+        foreach (var meta in GetProps(value.GetType()))
+        {
+            var v = meta.Property.GetValue(value);
+            if (!meta.Required)
+            {
+                if (v is CfgObject childCfg)
+                {
+                    var childNode = SerializeObject(childCfg, skipIfZero: true);
+                    if (childNode is null)
+                        continue;
+                    obj[meta.JsonName] = childNode;
+                    hasNonZero = true;
+                    continue;
+                }
+                if (IsZero(v))
+                    continue;
+            }
+
+            if (!IsZero(v))
+                hasNonZero = true;
 
             // jsoncfg.IntOrString: emit a JSON number when the text is an integer.
-            if ((name is "owner" or "group") && v is string os && os.Length > 0 && os.All(char.IsAsciiDigit))
+            if (meta.IsIntOrString && v is string os && os.Length > 0 && IsAsciiDigits(os))
             {
                 if (long.TryParse(os, NumberStyles.None, CultureInfo.InvariantCulture, out var lv))
                 {
-                    obj[name] = JsonValue.Create(lv);
+                    obj[meta.JsonName] = JsonValue.Create(lv);
                     continue;
                 }
             }
 
-            obj[name] = ToNode(v);
+            obj[meta.JsonName] = ToNode(v);
         }
 
         if (value is CfgObject cfg && cfg.Extra is { Count: > 0 })
         {
+            hasNonZero = true;
             foreach (var kv in cfg.Extra)
                 obj[kv.Key] = JsonNode.Parse(kv.Value.GetRawText());
         }
 
-        return obj;
+        return skipIfZero && !hasNonZero ? null : obj;
+    }
+
+    /// <summary>
+    /// TcpClientSelection/UdpClientSelection default Policy to "round-robin" for UI convenience;
+    /// treat them as empty (omitzero) when no clients, probe settings, or unknown fields are set.
+    /// </summary>
+    private static bool IsEffectivelyZeroSelection(object value) => value switch
+    {
+        TcpClientSelection tcp => tcp.Clients.Count == 0 && tcp.Extra is not { Count: > 0 } && IsZero(tcp.Probe),
+        UdpClientSelection udp => udp.Clients.Count == 0 && udp.Extra is not { Count: > 0 } && IsZero(udp.Probe),
+        _ => false,
+    };
+
+    private static bool IsAsciiDigits(string text)
+    {
+        foreach (var c in text)
+        {
+            if (!char.IsAsciiDigit(c))
+                return false;
+        }
+        return true;
     }
 
     private static bool IsZero(object? value)
@@ -165,18 +281,22 @@ public static class ConfigJson
                 return m == 0;
             case JsonElement je:
                 return je.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined;
+            case ICollection c:
+                return c.Count == 0;
             case IEnumerable e:
-                return !e.Cast<object?>().Any();
+            {
+                var enumerator = e.GetEnumerator();
+                try { return !enumerator.MoveNext(); }
+                finally { (enumerator as IDisposable)?.Dispose(); }
+            }
             case CfgObject cfg:
                 if (cfg.Extra is { Count: > 0 })
                     return false;
-                foreach (var p in value.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                if (IsEffectivelyZeroSelection(cfg))
+                    return true;
+                foreach (var meta in GetProps(cfg.GetType()))
                 {
-                    if (p.GetCustomAttribute<JsonExtensionDataAttribute>() is not null)
-                        continue;
-                    if (p.GetCustomAttribute<JsonPropertyNameAttribute>() is null)
-                        continue;
-                    if (!IsZero(p.GetValue(value)))
+                    if (!IsZero(meta.Property.GetValue(cfg)))
                         return false;
                 }
                 return true;

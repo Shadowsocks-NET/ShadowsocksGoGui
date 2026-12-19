@@ -35,7 +35,7 @@ public static class ChoiceHub
 
     private static void OnAnyChanged(object? sender, EventArgs e)
     {
-        if (_config is null || sender is not object changed || !_config.Contains(changed))
+        if (Changed is null || _config is null || sender is not object changed || !_config.Contains(changed))
             return;
         Notify();
     }

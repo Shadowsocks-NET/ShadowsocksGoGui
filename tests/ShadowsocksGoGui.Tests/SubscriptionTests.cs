@@ -143,4 +143,70 @@ public class SubscriptionTests
         Assert.Equal(0, skipped);
         Assert.NotNull(error);
     }
+
+    [Fact]
+    public void ParseSubscription_FullShadowsocksGoConfigPrefersClientsAndOmitzeroBooleans()
+    {
+        const string payload = """
+            {
+              "servers": [
+                { "name": "socks5", "protocol": "socks5", "tcpListeners": [{ "network": "tcp", "address": "127.0.0.1:1080" }] }
+              ],
+              "clients": [
+                {
+                  "name": "tcp-only",
+                  "protocol": "2022-blake3-aes-128-gcm",
+                  "endpoint": "example.com:8388",
+                  "enableTCP": true,
+                  "psk": "AAECAwQFBgcICQoLDA0ODw=="
+                }
+              ]
+            }
+            """;
+
+        var (nodes, skipped, error) = SubscriptionService.ParseSubscription("\uFEFF  " + payload);
+
+        Assert.Null(error);
+        Assert.Equal(0, skipped);
+        var node = Assert.Single(nodes);
+        Assert.Equal("tcp-only", node.Name);
+        Assert.True(node.Supported);
+        Assert.True(node.EnableTcp);
+        Assert.False(node.EnableUdp);
+        Assert.False(node.DialerTfo);
+    }
+
+    [Fact]
+    public void ParseSubscription_Sip008SplitsMultiUserIdentityPsksAndRejectsInvalidPorts()
+    {
+        const string payload = """
+            {
+              "servers": [
+                {
+                  "name": "multi-user",
+                  "method": "2022-blake3-aes-128-gcm",
+                  "server": "example.com",
+                  "server_port": 8388,
+                  "password": "oE/s2z9Q8EWORAB8B3UCxw==:qQln3GlVCZi5iJUObJVNCw=="
+                },
+                {
+                  "name": "bad-port",
+                  "method": "2022-blake3-aes-128-gcm",
+                  "server": "example.com",
+                  "server_port": 70000,
+                  "password": "AAECAwQFBgcICQoLDA0ODw=="
+                }
+              ]
+            }
+            """;
+
+        var (nodes, skipped, error) = SubscriptionService.ParseSubscription(payload);
+
+        Assert.Null(error);
+        Assert.Equal(1, skipped);
+        var node = Assert.Single(nodes);
+        Assert.True(node.Supported);
+        Assert.Equal("qQln3GlVCZi5iJUObJVNCw==", node.Password);
+        Assert.Equal("oE/s2z9Q8EWORAB8B3UCxw==", Assert.Single(node.IdentityPsks));
+    }
 }

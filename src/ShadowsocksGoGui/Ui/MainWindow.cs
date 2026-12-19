@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -26,8 +27,11 @@ public sealed class MainWindow : Window
     private readonly TextBlock _appTagline;
     private readonly Button _settingsLink;
     private readonly Dictionary<int, Control> _pageCache = new();
+    private readonly CoreCrashWatchdog _watchdog = new();
+    private CancellationTokenSource? _watchdogCts;
     private bool _rebuildPending;
     private bool _versionBusy;
+    private bool _versionRefreshQueued;
     private bool _exitRequested;
     private bool _shutdownStarted;
     private bool _shutdownCompleted;
@@ -42,7 +46,8 @@ public sealed class MainWindow : Window
         Title = Loc.T("app.title");
         try
         {
-            Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://ShadowsocksGoGui/Assets/app.png")));
+            using var iconStream = AssetLoader.Open(new Uri("avares://ShadowsocksGoGui/Assets/app.png"));
+            Icon = new WindowIcon(iconStream);
         }
         catch
         {
@@ -77,14 +82,18 @@ public sealed class MainWindow : Window
 
         _tabs.HorizontalAlignment = HorizontalAlignment.Stretch;
         _tabs.VerticalAlignment = VerticalAlignment.Stretch;
-        _tabs.SelectionChanged += (_, _) =>
+        _tabs.SelectionChanged += (_, e) =>
         {
+            if (!ReferenceEquals(e.Source, _tabs))
+                return;
             var index = _tabs.SelectedIndex;
             if (index < 0)
                 return;
             EnsurePage(index);
             Dispatcher.UIThread.Post(() =>
             {
+                if (_shutdownStarted)
+                    return;
                 var current = _tabs.SelectedIndex;
                 if (current >= 0)
                     ReleasePagesExcept(current);
@@ -106,18 +115,28 @@ public sealed class MainWindow : Window
         AppHost.TraySettingsChanged += OnTraySettingsChanged;
         AppHost.ProfileChanged += OnProfileChanged;
         AppHost.Core.StateChanged += OnCoreStateChanged;
+        AppHost.Core.UnexpectedExit += OnCoreUnexpectedExit;
+        if (Application.Current is { } app)
+            app.ActualThemeVariantChanged += OnThemeVariantChanged;
         ApplyTraySettings();
         Opened += (_, _) =>
         {
             Diag.Log("MainWindow: opened");
-            FitToScreen();
             if (_firstOpened)
+            {
+                if (WindowState != WindowState.Minimized)
+                    FitToScreen();
                 return;
+            }
             _firstOpened = true;
             if ((StartupOptions.StartMinimized || AppHost.Settings.StartMinimized) && _tray is { IsVisible: true })
             {
                 Diag.Log("MainWindow: start hidden in tray");
                 Hide();
+            }
+            else
+            {
+                FitToScreen();
             }
             _ = RefreshCoreStatusAsync();
             _ = StartupSequenceAsync();
@@ -125,7 +144,9 @@ public sealed class MainWindow : Window
         };
         Closing += (_, e) =>
         {
-            if (!_exitRequested && AppHost.Settings.CloseToTray && _tray is { IsVisible: true })
+            var forceExit = _exitRequested ||
+                            e.CloseReason is WindowCloseReason.OSShutdown or WindowCloseReason.ApplicationShutdown;
+            if (!forceExit && AppHost.Settings.CloseToTray && _tray is { IsVisible: true })
             {
                 e.Cancel = true;
                 Hide();
@@ -133,8 +154,9 @@ public sealed class MainWindow : Window
                 return;
             }
 
-            if (_shutdownCompleted)
+            if (_shutdownCompleted || e.CloseReason == WindowCloseReason.OSShutdown)
             {
+                UnsubscribeEvents();
                 DisposePages();
                 DisposeTray();
                 return;
@@ -145,24 +167,69 @@ public sealed class MainWindow : Window
             e.Cancel = true;
             _ = ShutdownAsync();
         };
+        Closed += (_, _) => UnsubscribeEvents();
         UpdateTitle();
+    }
+
+    private void UnsubscribeEvents()
+    {
+        Loc.Changed -= OnLanguageChanged;
+        AppHost.UiSettingsChanged -= OnUiSettingsChanged;
+        AppHost.TraySettingsChanged -= OnTraySettingsChanged;
+        AppHost.ProfileChanged -= OnProfileChanged;
+        AppHost.Core.StateChanged -= OnCoreStateChanged;
+        AppHost.Core.UnexpectedExit -= OnCoreUnexpectedExit;
+        CancelWatchdog();
+        if (Application.Current is { } app)
+            app.ActualThemeVariantChanged -= OnThemeVariantChanged;
+    }
+
+    public void PrepareForOsShutdown()
+    {
+        _exitRequested = true;
+        _shutdownStarted = true;
+        UnsubscribeEvents();
+        DisposePages();
+        DisposeTray();
+    }
+
+    public void FlushEditorsOnExit()
+    {
+        DisposePages();
+    }
+
+    private void OnThemeVariantChanged(object? sender, EventArgs e)
+    {
+        if (!_shutdownStarted)
+            ScheduleRebuild();
     }
 
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
-        _tray?.RefreshText();
-        ScheduleRebuild();
+        if (!_shutdownStarted)
+            ScheduleRebuild();
     }
 
-    private void OnUiSettingsChanged(object? sender, EventArgs e) => ScheduleRebuild();
+    private void OnUiSettingsChanged(object? sender, EventArgs e)
+    {
+        if (!_shutdownStarted)
+            ScheduleRebuild();
+    }
 
     private void OnTraySettingsChanged(object? sender, EventArgs e) =>
-        Dispatcher.UIThread.Post(ApplyTraySettings);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_shutdownStarted)
+                ApplyTraySettings();
+        });
 
     private void OnProfileChanged(object? sender, EventArgs e) =>
         Dispatcher.UIThread.Post(() =>
         {
-            _tray?.UpdateState();
+            if (_shutdownStarted)
+                return;
+            CancelWatchdog();
+            _watchdog.Reset();
             UpdateTitle();
             _ = RefreshCoreStatusAsync();
         });
@@ -170,18 +237,101 @@ public sealed class MainWindow : Window
     private void OnCoreStateChanged(object? sender, EventArgs e) =>
         Dispatcher.UIThread.Post(() =>
         {
-            _tray?.UpdateState();
+            if (_shutdownStarted)
+                return;
+            if (AppHost.Core.IsRunning)
+                CancelWatchdog();
             _ = RefreshCoreStatusAsync();
         });
 
+    private void CancelWatchdog()
+    {
+        var cts = Interlocked.Exchange(ref _watchdogCts, null);
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+    }
+
+    private void OnCoreUnexpectedExit(object? sender, int? exitCode) =>
+        Dispatcher.UIThread.Post(() => _ = HandleUnexpectedExitAsync(exitCode));
+
+    private async Task HandleUnexpectedExitAsync(int? exitCode)
+    {
+        if (_shutdownStarted || AppHost.Core.IsRunning)
+            return;
+
+        var codeText = exitCode?.ToString() ?? "?";
+        if (!AppHost.Settings.AutoRestartCoreOnCrash)
+        {
+            AppHost.Core.AppendGuiLog($"core exited unexpectedly (code {codeText}); auto-restart is disabled");
+            ShowFromTray();
+            await Dialogs.InfoAsync(this, Loc.T("watchdog.crashedTitle"), Loc.F("watchdog.crashedBody", codeText));
+            return;
+        }
+
+        var decision = _watchdog.RecordCrash(DateTime.UtcNow);
+        if (!decision.ShouldRestart)
+        {
+            AppHost.Core.AppendGuiLog($"core crashed {decision.MaxAttempts} times rapidly; stopping auto-restart");
+            ShowFromTray();
+            await Dialogs.InfoAsync(this, Loc.T("watchdog.exhaustedTitle"), Loc.T("watchdog.exhaustedBody"));
+            return;
+        }
+
+        CancelWatchdog();
+        var cts = new CancellationTokenSource();
+        _watchdogCts = cts;
+        var delaySeconds = Math.Max(1, (int)Math.Ceiling(decision.Delay.TotalSeconds));
+        var notice = Loc.F("watchdog.restarting", codeText, delaySeconds, decision.Attempt, decision.MaxAttempts);
+        AppHost.Core.AppendGuiLog(notice);
+        Diag.Log($"Watchdog: {notice}");
+
+        try
+        {
+            await Task.Delay(decision.Delay, cts.Token);
+            if (_shutdownStarted || cts.IsCancellationRequested || AppHost.Core.IsRunning || !AppHost.Settings.AutoRestartCoreOnCrash)
+                return;
+
+            var outcome = await ProfileSwitcher.StartCurrentAsync(null, null);
+            if (_shutdownStarted || cts.IsCancellationRequested)
+                return;
+
+            if (!outcome.Started)
+            {
+                Diag.Log($"Watchdog: restart attempt {decision.Attempt} failed: {outcome.Error}");
+                await HandleUnexpectedExitAsync(null);
+            }
+            else
+            {
+                AppHost.Core.AppendGuiLog($"auto-restart succeeded (attempt {decision.Attempt}/{decision.MaxAttempts})");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("MainWindow.Watchdog", ex);
+        }
+        finally
+        {
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _watchdogCts, null, cts), cts))
+                cts.Dispose();
+        }
+    }
+
     private void ScheduleRebuild()
     {
-        if (_rebuildPending)
+        if (_rebuildPending || _shutdownStarted)
             return;
         _rebuildPending = true;
         Dispatcher.UIThread.Post(() =>
         {
             _rebuildPending = false;
+            if (_shutdownStarted)
+                return;
             BuildTabs(Math.Max(0, _tabs.SelectedIndex));
         });
     }
@@ -204,6 +354,7 @@ public sealed class MainWindow : Window
         _settingsLink.Content = Loc.T("tab.settings");
         Title = Loc.T("app.title");
         UpdateTitle();
+        _ = RefreshCoreStatusAsync();
     }
 
     private void EnsurePage(int index)
@@ -370,8 +521,10 @@ public sealed class MainWindow : Window
         if (_shutdownStarted)
             return;
         _shutdownStarted = true;
+        UnsubscribeEvents();
         try
         {
+            DisposePages();
             AppHost.SaveCurrent();
             AppSettingsStore.Flush();
             await AppHost.Core.StopAsync();
@@ -382,7 +535,6 @@ public sealed class MainWindow : Window
         }
         finally
         {
-            DisposePages();
             DisposeTray();
             _shutdownCompleted = true;
             // Leave the current Closing call stack before closing the window again.
@@ -410,13 +562,17 @@ public sealed class MainWindow : Window
     private async Task StartCoreFromTrayAsync()
     {
         var outcome = await ProfileSwitcher.StartCurrentAsync(null, null);
-        if (outcome is { Started: false, Error: { Length: > 0 } error })
+        if (outcome is { Started: false, Cancelled: false, Error: { Length: > 0 } error })
+        {
             Diag.Log($"MainWindow: tray start core failed: {error}");
+            ShowFromTray();
+            await Dialogs.InfoAsync(this, Loc.T("ui.error"), error, Loc.T("home.coreHint"));
+        }
     }
 
     private async Task StopCoreFromTrayAsync()
     {
-        await AppHost.Core.StopAsync();
+        await ProfileSwitcher.StopCurrentAsync();
     }
 
     private async Task SwitchProfileFromTrayAsync(string name)
@@ -459,23 +615,36 @@ public sealed class MainWindow : Window
 
     private async Task RefreshCoreStatusAsync()
     {
-        if (_versionBusy)
+        if (_shutdownStarted)
             return;
+        if (_versionBusy)
+        {
+            _versionRefreshQueued = true;
+            return;
+        }
         _versionBusy = true;
         try
         {
-            var core = CoreService.LocateExecutable(AppHost.Settings);
-            if (core.Length == 0)
+            do
             {
-                _coreStatus.Text = Loc.T("home.coreNotFound");
-                _coreStatus.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
-                return;
-            }
-            var version = await CoreService.GetVersionAsync(core);
-            var running = AppHost.Core.IsRunning;
-            _coreStatus.Text = (version.Length > 0 ? version : "shadowsocks-go") +
-                               (running ? " · " + Loc.T("ui.running") : "");
-            _coreStatus.Foreground = new SolidColorBrush(Color.Parse(running ? "#16A34A" : "#6B7280"));
+                _versionRefreshQueued = false;
+                if (_shutdownStarted)
+                    return;
+                var core = CoreService.LocateExecutable(AppHost.Settings);
+                if (core.Length == 0)
+                {
+                    _coreStatus.Text = Loc.T("home.coreNotFound");
+                    _coreStatus.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+                    continue;
+                }
+                var version = await CoreService.GetVersionAsync(core);
+                if (_shutdownStarted)
+                    return;
+                var running = AppHost.Core.IsRunning;
+                _coreStatus.Text = (version.Length > 0 ? version : "shadowsocks-go") +
+                                   (running ? " · " + Loc.T("ui.running") : "");
+                _coreStatus.Foreground = new SolidColorBrush(Color.Parse(running ? "#16A34A" : "#6B7280"));
+            } while (_versionRefreshQueued && !_shutdownStarted);
         }
         finally
         {
@@ -528,7 +697,19 @@ public sealed class MainWindow : Window
                 return;
             if (AppHost.Settings.AutoDownloadCoreUpdates && release.AssetUrl is not null)
             {
-                await AppHost.Core.DownloadCoreAsync(release);
+                // On Windows a running bundled core executable cannot be replaced in place;
+                // skip downloading ~10 MB on startup if the swap would inevitably fail.
+                if (OperatingSystem.IsWindows() &&
+                    AppHost.Core.IsRunning &&
+                    string.Equals(core, AppPaths.BundledCorePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    Diag.Log($"Startup: core update {release.TagName} available; skipping automatic download while bundled core is running on Windows");
+                    return;
+                }
+                var (ok, message) = await AppHost.Core.DownloadCoreAsync(release);
+                Diag.Log(ok
+                    ? $"Startup: auto-downloaded core {message}"
+                    : $"Startup: auto-download core failed: {message}");
                 await RefreshCoreStatusAsync();
             }
         }

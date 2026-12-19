@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -14,13 +15,25 @@ public static class AppPaths
 
     public static string DataRoot => _dataRootOverride ?? DefaultDataRoot;
 
+    private static readonly object EnsureGate = new();
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
     private static string? _dataRootOverride;
+    private static string? _ensuredRoot;
 
     /// <summary>Redirects every data path to a temporary root so storage tests never touch the real user profile.</summary>
     internal static void UseDataRootForTests(string? root)
     {
-        _dataRootOverride = root;
-        _hardened = false;
+        lock (EnsureGate)
+        {
+            _dataRootOverride = root;
+            _ensuredRoot = null;
+        }
     }
 
     public static string ProfilesDir => Path.Combine(DataRoot, "profiles");
@@ -50,19 +63,27 @@ public static class AppPaths
 
     public static void EnsureCreated()
     {
-        foreach (var dir in new[] { DataRoot, ProfilesDir, RulesDir, DomainRulesDir, PrefixRulesDir, SubscriptionsDir, CoreDir, LogsDir, CoreLogsDir })
+        var root = DataRoot;
+        string[] dirs = [root, ProfilesDir, RulesDir, DomainRulesDir, PrefixRulesDir, SubscriptionsDir, CoreDir, LogsDir, CoreLogsDir];
+
+        lock (EnsureGate)
         {
-            Directory.CreateDirectory(dir);
-            RestrictDirectory(dir);
-        }
-        if (!_hardened)
-        {
-            _hardened = true;
-            HardenExistingFiles();
+            var alreadyEnsured = string.Equals(_ensuredRoot, root, StringComparison.Ordinal);
+            foreach (var dir in dirs)
+            {
+                if (!alreadyEnsured || !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                    RestrictDirectory(dir);
+                }
+            }
+            if (!alreadyEnsured)
+            {
+                _ensuredRoot = root;
+                HardenExistingFiles();
+            }
         }
     }
-
-    private static bool _hardened;
 
     /// <summary>
     /// Existing files keep the ACL they inherited when they were created. Apply the
@@ -71,7 +92,7 @@ public static class AppPaths
     /// </summary>
     private static void HardenExistingFiles()
     {
-        foreach (var dir in new[] { ProfilesDir, SubscriptionsDir, RulesDir })
+        foreach (var dir in new[] { ProfilesDir, SubscriptionsDir, RulesDir, LogsDir })
         {
             try
             {
@@ -85,8 +106,6 @@ public static class AppPaths
 
         if (File.Exists(SettingsFile))
             RestrictFile(SettingsFile);
-        if (File.Exists(RuleLibraryFile))
-            RestrictFile(RuleLibraryFile);
     }
 
     /// <summary>
@@ -138,10 +157,13 @@ public static class AppPaths
     {
         try
         {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is not { } user)
+                return;
             var security = new DirectorySecurity();
             security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
             security.AddAccessRule(new FileSystemAccessRule(
-                WindowsIdentity.GetCurrent().User!,
+                user,
                 FileSystemRights.FullControl,
                 InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                 PropagationFlags.None,
@@ -159,10 +181,13 @@ public static class AppPaths
     {
         try
         {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is not { } user)
+                return;
             var security = new FileSecurity();
             security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
             security.AddAccessRule(new FileSystemAccessRule(
-                WindowsIdentity.GetCurrent().User!,
+                user,
                 FileSystemRights.FullControl,
                 AccessControlType.Allow));
             new FileInfo(path).SetAccessControl(security);
@@ -175,11 +200,25 @@ public static class AppPaths
     public static string SanitizeFileName(string name)
     {
         var invalid = Path.GetInvalidFileNameChars();
-        var chars = name.Trim().ToCharArray();
+        var chars = (name ?? "").Trim().ToCharArray();
         for (var i = 0; i < chars.Length; i++)
-            if (Array.IndexOf(invalid, chars[i]) >= 0)
+        {
+            var c = chars[i];
+            if (c < 0x20 || c is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*' ||
+                Array.IndexOf(invalid, c) >= 0)
+            {
                 chars[i] = '-';
-        var s = new string(chars).Trim().TrimEnd('.');
-        return s.Length == 0 ? "profile" : s;
+            }
+        }
+        var s = new string(chars).Trim().TrimEnd('.', ' ');
+        if (s.Length > 120)
+            s = s[..120].TrimEnd('.', ' ');
+        if (s.Length == 0)
+            return "profile";
+        var dot = s.IndexOf('.');
+        var stem = dot >= 0 ? s[..dot] : s;
+        if (ReservedDeviceNames.Contains(stem))
+            s = "_" + s;
+        return s;
     }
 }

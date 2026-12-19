@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 using ShadowsocksGoGui.Models;
 
 namespace ShadowsocksGoGui.Services;
@@ -33,6 +34,12 @@ public static class ProfileStore
     public static string PathFor(string name) =>
         Path.Combine(AppPaths.ProfilesDir, AppPaths.SanitizeFileName(name) + ".json");
 
+    private static readonly JsonDocumentOptions SummaryDocOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
     public static IReadOnlyList<ProfileSummary> List()
     {
         AppPaths.EnsureCreated();
@@ -40,18 +47,33 @@ public static class ProfileStore
         foreach (var file in Directory.EnumerateFiles(AppPaths.ProfilesDir, "*.json"))
         {
             var name = Path.GetFileNameWithoutExtension(file);
+            var modified = File.GetLastWriteTime(file);
             try
             {
-                var cfg = ConfigJson.Load(file);
+                var text = File.ReadAllText(file, Encoding.UTF8);
+                using var doc = JsonDocument.Parse(text, SummaryDocOptions);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Configuration root must be a JSON object.");
+
+                var servers = CountArrayProperty(root, "servers");
+                var clients = CountArrayProperty(root, "clients");
+                var routes = TryGetPropertyIgnoreCase(root, "router", out var router) && router.ValueKind == JsonValueKind.Object
+                    ? CountArrayProperty(router, "routes")
+                    : 0;
+                var apiListeners = TryGetPropertyIgnoreCase(root, "api", out var api) && api.ValueKind == JsonValueKind.Object
+                    ? CountArrayProperty(api, "listeners")
+                    : 0;
+
                 list.Add(new ProfileSummary
                 {
                     Name = name,
                     FilePath = file,
-                    Modified = File.GetLastWriteTime(file),
-                    Servers = cfg.Servers.Count,
-                    Clients = cfg.Clients.Count,
-                    Routes = cfg.Router.Routes.Count,
-                    ApiListeners = cfg.Api.Listeners.Count,
+                    Modified = modified,
+                    Servers = servers,
+                    Clients = clients,
+                    Routes = routes,
+                    ApiListeners = apiListeners,
                 });
             }
             catch (Exception ex)
@@ -60,12 +82,33 @@ public static class ProfileStore
                 {
                     Name = name,
                     FilePath = file,
-                    Modified = File.GetLastWriteTime(file),
+                    Modified = modified,
                     Error = ex.Message,
                 });
             }
         }
         return list.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
+
+    private static int CountArrayProperty(JsonElement obj, string name) =>
+        TryGetPropertyIgnoreCase(obj, name, out var prop) && prop.ValueKind == JsonValueKind.Array
+            ? prop.GetArrayLength()
+            : 0;
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
+    {
+        if (obj.TryGetProperty(name, out value))
+            return true;
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+        value = default;
+        return false;
     }
 
     public static ConfigFile Load(string name) => ConfigJson.Load(PathFor(name));
@@ -105,17 +148,39 @@ public static class ProfileStore
         var target = UniqueName(newName);
         var targetPath = PathFor(target);
         File.Copy(PathFor(sourceName), targetPath, false);
+        AppPaths.RestrictFile(targetPath);
         AtomicFile.DeleteBackup(targetPath);
         return target;
     }
 
     public static string Rename(string oldName, string newName)
     {
-        var target = UniqueName(newName);
-        if (AppPaths.SanitizeFileName(oldName) == target)
-            return target;
+        var oldClean = AppPaths.SanitizeFileName(oldName);
+        var newClean = AppPaths.SanitizeFileName(newName);
+        if (string.Equals(oldClean, newClean, StringComparison.Ordinal))
+            return oldClean;
 
-        var oldPath = PathFor(oldName);
+        var oldPath = PathFor(oldClean);
+        if (string.Equals(oldClean, newClean, StringComparison.OrdinalIgnoreCase))
+        {
+            var targetPathSameCase = PathFor(newClean);
+            var tempPath = oldPath + "." + Guid.NewGuid().ToString("N") + ".ren.tmp";
+            File.Move(oldPath, tempPath);
+            try
+            {
+                File.Move(tempPath, targetPathSameCase);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath) && !File.Exists(oldPath)) File.Move(tempPath, oldPath); } catch { }
+                throw;
+            }
+            AtomicFile.DeleteBackup(oldPath);
+            AtomicFile.DeleteBackup(targetPathSameCase);
+            return newClean;
+        }
+
+        var target = UniqueName(newClean);
         var targetPath = PathFor(target);
         File.Move(oldPath, targetPath);
         AtomicFile.DeleteBackup(oldPath);
@@ -132,6 +197,7 @@ public static class ProfileStore
         var name = UniqueName(Path.GetFileNameWithoutExtension(sourcePath));
         var targetPath = PathFor(name);
         File.Copy(sourcePath, targetPath, false);
+        AppPaths.RestrictFile(targetPath);
         AtomicFile.DeleteBackup(targetPath);
         return name;
     }
@@ -149,30 +215,23 @@ public static class ProfileStore
 
     private static ConfigFile BuildTemplate(ProfileTemplate template)
     {
+        using var _ = CfgObject.SuppressAnyChanged();
         var cfg = new ConfigFile();
         cfg.Router.DefaultTcpClientName = "direct";
         cfg.Router.DefaultUdpClientName = "direct";
         cfg.Api.Enabled = true;
         cfg.Api.Listeners.Add(new ApiListenerConfig { Network = "tcp", Address = "127.0.0.1:8081" });
 
-        var socksServer = new ServerConfig
-        {
-            Name = "socks5",
-            Protocol = "socks5",
-            Mtu = 1500,
-        };
-        socksServer.TcpListeners.Add(new TcpListenerConfig { Network = "tcp", Address = "127.0.0.1:1080", FastOpen = true });
-        socksServer.UdpListeners.Add(new UdpListenerConfig { Network = "udp", Address = "127.0.0.1:1080" });
-        cfg.Servers.Add(socksServer);
-
         switch (template)
         {
             case ProfileTemplate.Socks5Proxy:
+                AddSocksServer(cfg);
                 AddDirectClient(cfg);
                 break;
 
             case ProfileTemplate.ShadowsocksClient:
             {
+                AddSocksServer(cfg);
                 var client = new ClientConfig
                 {
                     Name = "ss-2022",
@@ -202,14 +261,26 @@ public static class ProfileStore
                 };
                 server.TcpListeners.Add(new TcpListenerConfig { Network = "tcp", Address = ":20220", FastOpen = true });
                 server.UdpListeners.Add(new UdpListenerConfig { Network = "udp", Address = ":20220" });
-                cfg.Servers.Insert(0, server);
-                cfg.Router.DefaultTcpClientName = "";
-                cfg.Router.DefaultUdpClientName = "";
+                cfg.Servers.Add(server);
+                AddDirectClient(cfg);
                 break;
             }
         }
 
         return cfg;
+    }
+
+    private static void AddSocksServer(ConfigFile cfg)
+    {
+        var socksServer = new ServerConfig
+        {
+            Name = "socks5",
+            Protocol = "socks5",
+            Mtu = 1500,
+        };
+        socksServer.TcpListeners.Add(new TcpListenerConfig { Network = "tcp", Address = "127.0.0.1:1080", FastOpen = true });
+        socksServer.UdpListeners.Add(new UdpListenerConfig { Network = "udp", Address = "127.0.0.1:1080" });
+        cfg.Servers.Add(socksServer);
     }
 
     private static void AddDirectClient(ConfigFile cfg)

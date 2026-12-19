@@ -84,7 +84,7 @@ public static class ProtectedFile
         JsonDocument doc;
         try
         {
-            doc = JsonDocument.Parse(text);
+            doc = JsonDocument.Parse(text.TrimStart('\uFEFF'));
         }
         catch (JsonException)
         {

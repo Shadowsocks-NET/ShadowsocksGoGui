@@ -229,18 +229,20 @@ public static class AppUpdateService
 
         var release = new AppUpdateRelease
         {
-            TagName = root.GetProperty("tag_name").GetString() ?? "",
-            HtmlUrl = root.GetProperty("html_url").GetString() ?? "",
-            PublishedAt = root.TryGetProperty("published_at", out var p) ? p.GetString() ?? "" : "",
+            TagName = root.TryGetProperty("tag_name", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "",
+            HtmlUrl = root.TryGetProperty("html_url", out var h) && h.ValueKind == JsonValueKind.String ? h.GetString() ?? "" : "",
+            PublishedAt = root.TryGetProperty("published_at", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "",
         };
 
         var assets = new List<(string Name, string Url, string? Digest, long Size)>();
-        if (root.TryGetProperty("assets", out var arr))
+        if (root.TryGetProperty("assets", out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
             foreach (var a in arr.EnumerateArray())
             {
-                var name = a.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                var url = a.TryGetProperty("browser_download_url", out var u) ? u.GetString() ?? "" : "";
+                if (a.ValueKind != JsonValueKind.Object)
+                    continue;
+                var name = a.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
+                var url = a.TryGetProperty("browser_download_url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() ?? "" : "";
                 var digest = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String
                     ? d.GetString()
                     : null;
@@ -254,16 +256,21 @@ public static class AppUpdateService
         return release;
     }
 
-    private static void SelectWindowsAsset(
-        AppUpdateRelease release, List<(string Name, string Url, string? Digest, long Size)> assets)
+    internal static void SelectWindowsAsset(
+        AppUpdateRelease release,
+        List<(string Name, string Url, string? Digest, long Size)> assets,
+        Architecture? processArchitecture = null)
     {
-        var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+        var arch = (processArchitecture ?? RuntimeInformation.ProcessArchitecture) == Architecture.Arm64
+            ? "arm64"
+            : "x64";
         var suffix = $"-windows-{arch}.tar.zst";
         var match = assets.FirstOrDefault(a => a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
-        if (string.IsNullOrEmpty(match.Name))
+        // Windows ARM64 can emulate x64 binaries, but x64 cannot run ARM64 binaries.
+        if (string.IsNullOrEmpty(match.Name) && arch == "arm64")
         {
-            match = assets.FirstOrDefault(a => a.Name.Contains("-windows-", StringComparison.OrdinalIgnoreCase) &&
-                                                a.Name.EndsWith(".tar.zst", StringComparison.OrdinalIgnoreCase));
+            match = assets.FirstOrDefault(a =>
+                a.Name.EndsWith("-windows-x64.tar.zst", StringComparison.OrdinalIgnoreCase));
         }
         if (string.IsNullOrEmpty(match.Name))
             return;
@@ -283,13 +290,8 @@ public static class AppUpdateService
     private static async Task<AppUpdateRelease> CheckLatestReleaseFromWebAsync(CancellationToken ct)
     {
         var url = $"https://github.com/{Repo}/releases/latest";
-        using var tracked = await SendWithFallbackAsync(url, HttpCompletionOption.ResponseContentRead,
-            TimeSpan.FromSeconds(20), ct);
-        var response = tracked.Response;
-        response.EnsureSuccessStatusCode();
-
-        // Redirects were followed: .../releases/tag/v1.5.1
-        var tag = ParseTagFromReleasePageUrl(response.RequestMessage?.RequestUri?.ToString());
+        var resolvedUri = await ResolveReleaseRedirectWithFallbackAsync(url, TimeSpan.FromSeconds(20), ct);
+        var tag = ParseTagFromReleasePageUrl(resolvedUri.ToString());
         if (tag is null)
             throw new HttpRequestException("Could not read the latest release tag from GitHub.");
 
@@ -331,10 +333,14 @@ public static class AppUpdateService
         CancellationToken ct = default)
     {
         if (release.AssetUrl is not { Length: > 0 })
-            return new AppUpdateResult { Ok = false, Message = "No Windows x64 asset was found in the latest release." };
+        {
+            var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+            return new AppUpdateResult { Ok = false, Message = $"No Windows {arch} asset was found in the latest release." };
+        }
 
         var stagingDir = Path.Combine(Path.GetTempPath(), "ShadowsocksGoGui-update", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stagingDir);
+        AppPaths.RestrictDirectory(stagingDir);
         var archivePath = Path.Combine(stagingDir, "app.tar.zst");
 
         try
@@ -459,7 +465,7 @@ public static class AppUpdateService
             psi.ArgumentList.Add("-NewExe");
             psi.ArgumentList.Add(stagedExePath);
 
-            var process = Process.Start(psi);
+            using var process = Process.Start(psi);
             if (process is null)
             {
                 error = "Failed to start the update helper.";
@@ -478,13 +484,112 @@ public static class AppUpdateService
     {
         // Explicit proxy before the first request; see CoreWebProxy for why the ambient
         // system proxy cannot be relied on. A null proxy forces a direct connection.
-        var handler = proxy is null
-            ? new HttpClientHandler { UseProxy = false }
-            : new HttpClientHandler { Proxy = new WebProxy(proxy), UseProxy = true };
+        // Redirects are followed manually so an https -> http downgrade can never happen.
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            ConnectTimeout = TimeSpan.FromSeconds(20),
+            UseProxy = proxy is not null,
+            Proxy = proxy is not null ? new WebProxy(proxy) : null,
+        };
         var http = new HttpClient(handler) { Timeout = timeout };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/" + CurrentVersionText);
         http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return http;
+    }
+
+    private static bool IsRedirect(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.MovedPermanently
+            or HttpStatusCode.Found
+            or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect;
+
+    private static Uri ResolveHttpsRedirect(Uri current, HttpResponseMessage response)
+    {
+        var location = response.Headers.Location
+            ?? throw new HttpRequestException("Redirect response has no Location header.");
+        Uri? next;
+        if (location.IsAbsoluteUri)
+        {
+            next = location;
+        }
+        else if (!Uri.TryCreate(current, location, out next))
+        {
+            throw new HttpRequestException("Redirect response has an invalid Location header.");
+        }
+        if (!string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Refusing to follow a redirect from https to a non-HTTPS URL.");
+        return next;
+    }
+
+    private static async Task<HttpResponseMessage> SendFollowingHttpsRedirectsAsync(
+        HttpClient http, Uri destination, HttpCompletionOption completion, CancellationToken ct)
+    {
+        const int maxRedirects = 5;
+        var current = destination;
+        for (var hop = 0; hop <= maxRedirects; hop++)
+        {
+            var response = await http.GetAsync(current, completion, ct);
+            if (!IsRedirect(response.StatusCode))
+                return response;
+            try
+            {
+                current = ResolveHttpsRedirect(current, response);
+            }
+            finally
+            {
+                response.Dispose();
+            }
+        }
+        throw new HttpRequestException("Too many redirects.");
+    }
+
+    /// <summary>Follows HTTPS redirects on github.com without downloading HTML page bodies.</summary>
+    private static async Task<Uri> ResolveReleaseRedirectWithFallbackAsync(
+        string url, TimeSpan timeout, CancellationToken ct)
+    {
+        if (!SafeHttp.TryParseHttps(url, out var destination, out var parseError))
+            throw new AppUpdateException(parseError);
+
+        var failures = new List<string>();
+        Exception? lastError = null;
+        foreach (var route in CoreWebProxy.GetRoutes(destination))
+        {
+            using var http = CreateHttpClient(timeout, route.ProxyUri);
+            try
+            {
+                var current = destination;
+                for (var hop = 0; hop <= 5; hop++)
+                {
+                    using var response = await http.GetAsync(current, HttpCompletionOption.ResponseHeadersRead, ct);
+                    if (IsRedirect(response.StatusCode))
+                    {
+                        current = ResolveHttpsRedirect(current, response);
+                        if (ParseTagFromReleasePageUrl(current.ToString()) is not null)
+                            return current;
+                        continue;
+                    }
+                    response.EnsureSuccessStatusCode();
+                    return response.RequestMessage?.RequestUri ?? current;
+                }
+                throw new HttpRequestException("Too many redirects.");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Diag.Exception($"AppUpdateService.Redirect via {route.Name}", ex);
+                lastError = ex;
+                var reason = ex is TaskCanceledException ? "timed out" : RootMessage(ex);
+                failures.Add($"{route.Name}: {reason}");
+            }
+        }
+
+        throw new AppUpdateException(string.Join("; ", failures), lastError);
     }
 
     /// <summary>
@@ -517,7 +622,9 @@ public static class AppUpdateService
     private static async Task<TrackedResponse> SendWithFallbackAsync(
         string url, HttpCompletionOption completion, TimeSpan timeout, CancellationToken ct)
     {
-        var destination = new Uri(url);
+        if (!SafeHttp.TryParseHttps(url, out var destination, out var parseError))
+            throw new AppUpdateException(parseError);
+
         var failures = new List<string>();
         Exception? lastError = null;
         foreach (var route in CoreWebProxy.GetRoutes(destination))
@@ -525,7 +632,7 @@ public static class AppUpdateService
             var http = CreateHttpClient(timeout, route.ProxyUri);
             try
             {
-                var response = await http.GetAsync(destination, completion, ct);
+                var response = await SendFollowingHttpsRedirectsAsync(http, destination, completion, ct);
                 return new TrackedResponse(http, response);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -597,10 +704,13 @@ public static class AppUpdateService
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var line in text.Split('\n'))
             {
-                var parts = line.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+                var parts = line.Trim().Split(new[] { ' ', '\t' }, 2, StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length != 2)
                     continue;
-                map[parts[1].TrimStart('*').Trim()] = parts[0];
+                var fileName = parts[1].Trim().TrimStart('*');
+                if (fileName.StartsWith("./", StringComparison.Ordinal))
+                    fileName = fileName[2..];
+                map[fileName] = parts[0];
             }
             return map;
         }
@@ -694,12 +804,24 @@ public static class AppUpdateService
         if (!match.Success)
             return null;
 
-        return new Version(Part(match, 1), Part(match, 2), Part(match, 3), Part(match, 4));
+        if (!TryPart(match, 1, out var major) ||
+            !TryPart(match, 2, out var minor) ||
+            !TryPart(match, 3, out var build) ||
+            !TryPart(match, 4, out var revision))
+        {
+            return null;
+        }
+        return new Version(major, minor, build, revision);
 
-        static int Part(Match m, int group) =>
-            m.Groups[group].Success
-                ? int.Parse(m.Groups[group].Value, CultureInfo.InvariantCulture)
-                : 0;
+        static bool TryPart(Match m, int group, out int value)
+        {
+            if (!m.Groups[group].Success)
+            {
+                value = 0;
+                return true;
+            }
+            return int.TryParse(m.Groups[group].Value, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+        }
     }
 
     /// <summary>
@@ -734,7 +856,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$LogPath = Join-Path (Split-Path -Parent $NewExe) 'update.log'
+$StagingDir = Split-Path -Parent $NewExe
+$LogPath = Join-Path $StagingDir 'update.log'
 
 function Write-UpdateLog([string]$Message) {
     try {
@@ -742,54 +865,71 @@ function Write-UpdateLog([string]$Message) {
     } catch { }
 }
 
+$TargetDir = Split-Path -Parent $Target
+$ExpectedName = [System.IO.Path]::GetFileNameWithoutExtension($Target)
+$Backup = "$Target.old"
+$StagedSwap = "$Target.new"
+$succeeded = $false
+
 try {
     Write-UpdateLog "waiting for parent pid $ParentPid"
-    while ($true) {
+    for ($wait = 0; $wait -lt 150; $wait++) {
         $parent = Get-Process -Id $ParentPid -ErrorAction SilentlyContinue
         if ($null -eq $parent) { break }
+        if ($parent.ProcessName -ne $ExpectedName) { break }
         Start-Sleep -Milliseconds 400
     }
-    Start-Sleep -Milliseconds 800
+    Start-Sleep -Milliseconds 600
 
-    $Backup = "$Target.old"
-    if (Test-Path -LiteralPath $Backup) {
-        Remove-Item -LiteralPath $Backup -Force -ErrorAction SilentlyContinue
-    }
+    Write-UpdateLog 'staging new executable next to target'
+    Copy-Item -LiteralPath $NewExe -Destination $StagedSwap -Force
 
-    Write-UpdateLog 'backing up current executable'
-    Copy-Item -LiteralPath $Target -Destination $Backup -Force
-
-    $copied = $false
+    $replaced = $false
     for ($i = 0; $i -lt 30; $i++) {
         try {
-            Copy-Item -LiteralPath $NewExe -Destination $Target -Force
-            $copied = $true
+            if (Test-Path -LiteralPath $Backup) {
+                Remove-Item -LiteralPath $Backup -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path -LiteralPath $Target) {
+                Move-Item -LiteralPath $Target -Destination $Backup -Force
+            }
+            Move-Item -LiteralPath $StagedSwap -Destination $Target -Force
+            $replaced = $true
             break
         } catch {
+            if (-not (Test-Path -LiteralPath $Target) -and (Test-Path -LiteralPath $Backup)) {
+                try { Move-Item -LiteralPath $Backup -Destination $Target -Force } catch { }
+            }
             Start-Sleep -Milliseconds 500
         }
     }
-    if (-not $copied) { throw 'Could not replace the executable after 30 attempts.' }
+    if (-not $replaced) { throw 'Could not replace the executable after 30 attempts.' }
 
     Write-UpdateLog 'executable replaced; starting new version'
-    Start-Process -FilePath $Target -WorkingDirectory (Split-Path -Parent $Target)
+    Start-Process -FilePath $Target -WorkingDirectory $TargetDir
     Write-UpdateLog 'new version started'
+    $succeeded = $true
 } catch {
     Write-UpdateLog ("ERROR: " + $_.Exception.Message)
     try {
-        if (Test-Path -LiteralPath $Backup) {
-            Copy-Item -LiteralPath $Backup -Destination $Target -Force
+        if (-not (Test-Path -LiteralPath $Target) -and (Test-Path -LiteralPath $Backup)) {
+            Move-Item -LiteralPath $Backup -Destination $Target -Force
         }
         if (Test-Path -LiteralPath $Target) {
-            Start-Process -FilePath $Target -WorkingDirectory (Split-Path -Parent $Target)
+            Start-Process -FilePath $Target -WorkingDirectory $TargetDir
         }
     } catch {
         Write-UpdateLog ("RESTORE ERROR: " + $_.Exception.Message)
     }
 } finally {
     Start-Sleep -Milliseconds 1200
+    try { if (Test-Path -LiteralPath $StagedSwap) { Remove-Item -LiteralPath $StagedSwap -Force -ErrorAction SilentlyContinue } } catch { }
     try { Remove-Item -LiteralPath $NewExe -Force -ErrorAction SilentlyContinue } catch { }
     try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
+    if ($succeeded) {
+        try { Remove-Item -LiteralPath $LogPath -Force -ErrorAction SilentlyContinue } catch { }
+        try { Remove-Item -LiteralPath $StagingDir -Force -ErrorAction SilentlyContinue } catch { }
+    }
 }
 """;
 }

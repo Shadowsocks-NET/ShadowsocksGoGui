@@ -105,6 +105,31 @@ public class CoreLogWriterTests
         Assert.Equal("ssgo_20260803.err.log", CoreLogWriter.BuildFileName(day, CoreLogStream.StdErr));
     }
 
+    [Fact]
+    public async Task ConcurrentEnqueueAndFlush_DoesNotThrowOrDropLines()
+    {
+        using var dir = new TempDirectory();
+        var now = new DateTime(2026, 8, 4, 14, 0, 0);
+
+        using (var writer = new CoreLogWriter(dir.Path, 0, () => now))
+        {
+            var tasks = Enumerable.Range(0, 8).Select(t => Task.Run(() =>
+            {
+                for (var i = 0; i < 64; i++)
+                {
+                    writer.Enqueue(CoreLogStream.StdOut, $"t{t}-line-{i}");
+                    if (i % 16 == 0)
+                        writer.Flush();
+                }
+            })).ToArray();
+            await Task.WhenAll(tasks);
+            writer.Flush();
+        }
+
+        var lines = File.ReadAllLines(Path.Combine(dir.Path, "ssgo_20260804.out.log"));
+        Assert.Equal(8 * 64, lines.Length);
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public string Path { get; } = Directory.CreateTempSubdirectory("ssgo-logs-").FullName;

@@ -6,8 +6,11 @@ public static class StartupOptions
 {
     public static bool StartMinimized { get; private set; }
 
-    public static void Parse(string[] args)
+    public static void Parse(string[]? args)
     {
+        StartMinimized = false;
+        if (args is null)
+            return;
         foreach (var arg in args)
         {
             if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase))

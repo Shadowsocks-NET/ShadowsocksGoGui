@@ -2,10 +2,11 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
-using System.Linq;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace ShadowsocksGoGui.Services;
 
@@ -17,7 +18,8 @@ public static class SingleInstanceService
 {
     private static readonly object Gate = new();
     private static Mutex? _mutex;
-    private static Thread? _listener;
+    private static CancellationTokenSource? _listenerCts;
+    private static Task? _listenerTask;
     private static string _name = "";
     private static EventHandler? _activationRequested;
     private static bool _activationPending;
@@ -47,7 +49,8 @@ public static class SingleInstanceService
         {
             try
             {
-                using var client = new NamedPipeClientStream(".", _name, PipeDirection.Out);
+                using var client = new NamedPipeClientStream(
+                    ".", _name, PipeDirection.Out, PipeOptions.CurrentUserOnly);
                 client.Connect(150);
                 client.WriteByte(1);
                 client.Flush();
@@ -67,18 +70,15 @@ public static class SingleInstanceService
 
     public static void StartListening()
     {
-        if (!OperatingSystem.IsWindows() || _listener is not null)
+        if (!OperatingSystem.IsWindows() || _name.Length == 0)
             return;
         lock (Gate)
         {
-            if (_listener is not null)
+            if (_listenerTask is not null)
                 return;
-            _listener = new Thread(ListenLoop)
-            {
-                IsBackground = true,
-                Name = "ShadowsocksGoGui-SingleInstance",
-            };
-            _listener.Start();
+            _listenerCts = new CancellationTokenSource();
+            var ct = _listenerCts.Token;
+            _listenerTask = Task.Run(() => ListenLoopAsync(ct), ct);
         }
     }
 
@@ -86,15 +86,18 @@ public static class SingleInstanceService
     {
         add
         {
+            var invokeNow = false;
             lock (Gate)
             {
                 _activationRequested += value;
-                if (_activationPending)
+                if (_activationPending && value is not null)
                 {
                     _activationPending = false;
-                    value?.Invoke(null, EventArgs.Empty);
+                    invokeNow = true;
                 }
             }
+            if (invokeNow)
+                value?.Invoke(null, EventArgs.Empty);
         }
         remove
         {
@@ -105,37 +108,65 @@ public static class SingleInstanceService
 
     public static void Release()
     {
+        CancellationTokenSource? cts;
+        lock (Gate)
+        {
+            cts = _listenerCts;
+            _listenerCts = null;
+            _listenerTask = null;
+        }
+        try { cts?.Cancel(); } catch { }
+        try { cts?.Dispose(); } catch { }
+
         try { _mutex?.ReleaseMutex(); } catch { }
         try { _mutex?.Dispose(); } catch { }
         _mutex = null;
     }
 
-    private static void ListenLoop()
+    private static async Task ListenLoopAsync(CancellationToken ct)
     {
-        while (true)
+        var buffer = new byte[1];
+        while (!ct.IsCancellationRequested)
         {
             try
             {
-                using var server = new NamedPipeServerStream(
+                await using var server = new NamedPipeServerStream(
                     _name,
                     PipeDirection.In,
                     1,
                     PipeTransmissionMode.Byte,
-                    PipeOptions.CurrentUserOnly);
-                server.WaitForConnection();
-                _ = server.ReadByte();
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
 
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readCts.CancelAfter(TimeSpan.FromSeconds(2));
+                try
+                {
+                    _ = await server.ReadAsync(buffer.AsMemory(0, 1), readCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // Stalled peer: drop the connection instead of wedging the pipe instance.
+                    continue;
+                }
+
+                EventHandler? handler;
                 lock (Gate)
                 {
-                    if (_activationRequested is { } handler)
-                        handler(null, EventArgs.Empty);
-                    else
+                    handler = _activationRequested;
+                    if (handler is null)
                         _activationPending = true;
                 }
+                handler?.Invoke(null, EventArgs.Empty);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
             }
             catch
             {
-                Thread.Sleep(200);
+                try { await Task.Delay(200, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
             }
         }
     }
@@ -143,9 +174,22 @@ public static class SingleInstanceService
     private static string BuildName()
     {
         using var process = Process.GetCurrentProcess();
+        var identity = Environment.UserName.ToUpperInvariant();
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var current = WindowsIdentity.GetCurrent();
+                if (current.User?.Value is { Length: > 0 } sid)
+                    identity = sid;
+            }
+            catch
+            {
+            }
+        }
         // Do not put the Windows account name in a world-enumerable pipe name.
         var userHash = Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(Environment.UserName)))[..12];
+            SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..12];
         return $"ShadowsocksGoGui-{userHash}-{process.SessionId}";
     }
 }

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Microsoft.Win32;
 using ShadowsocksGoGui.Models;
 
@@ -25,6 +27,24 @@ public static class SystemProxyService
     private static bool _active;
 
     public static bool IsSupported => OperatingSystem.IsWindows();
+
+    /// <summary>Optional provider for the user's custom ProxyOverride bypass list.</summary>
+    public static Func<string?>? BypassProvider { get; set; }
+
+    /// <summary>Normalizes a user-edited bypass list into WinINET's semicolon-separated format.</summary>
+    public static string NormalizeBypassList(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var parts = new List<string>();
+        foreach (var token in raw.Split([';', ',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (token.Length > 0 && seen.Add(token))
+                parts.Add(token);
+        }
+        return string.Join(';', parts);
+    }
 
     /// <summary>True after this process successfully wrote its proxy settings.</summary>
     public static bool IsActive
@@ -138,7 +158,12 @@ public static class SystemProxyService
             return null;
 
         var text = entry.Contains("://", StringComparison.Ordinal) ? entry : "http://" + entry;
-        return Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri : null;
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Host.Length == 0)
+            return null;
+        // Reject portless garbage when the entry did not include an explicit scheme/port.
+        if (!entry.Contains("://", StringComparison.Ordinal) && uri.IsDefaultPort && !entry.EndsWith(":80", StringComparison.Ordinal))
+            return null;
+        return uri;
     }
 
     private static string? PickProxyServer(string proxyServer, string scheme)
@@ -222,8 +247,85 @@ public static class SystemProxyService
         return p == pattern.Length;
     }
 
+    private static string SnapshotFilePath => Path.Combine(AppPaths.DataRoot, "system-proxy.snapshot.json");
+
+    /// <summary>
+    /// If a previous run crashed or was force-killed while the system proxy was active,
+    /// restores the saved pre-enable proxy settings so the user is not stuck offline.
+    /// </summary>
+    public static void RestoreOrphanedSnapshot()
+    {
+        if (!IsSupported)
+            return;
+
+        lock (Gate)
+        {
+            if (_snapshot is not null || _active)
+                return;
+            var snapshot = LoadPersistedSnapshot();
+            if (snapshot is null)
+                return;
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKeyPath, true);
+                if (key is null)
+                    return;
+                snapshot.Restore(key);
+                DeletePersistedSnapshot();
+                NotifySettingsChanged();
+                Diag.Log("SystemProxy: restored orphaned proxy snapshot from previous crash");
+            }
+            catch (Exception ex)
+            {
+                Diag.Exception("SystemProxy.RestoreOrphanedSnapshot", ex);
+            }
+        }
+    }
+
+    private static ProxySnapshot? LoadPersistedSnapshot()
+    {
+        try
+        {
+            var path = SnapshotFilePath;
+            if (!File.Exists(path))
+                return null;
+            return JsonSerializer.Deserialize<ProxySnapshot>(File.ReadAllText(path));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void SavePersistedSnapshot(ProxySnapshot snapshot)
+    {
+        try
+        {
+            var path = SnapshotFilePath;
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(snapshot), keepBackup: false);
+            AppPaths.RestrictFile(path);
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("SystemProxy.SaveSnapshot", ex);
+        }
+    }
+
+    private static void DeletePersistedSnapshot()
+    {
+        try
+        {
+            var path = SnapshotFilePath;
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch
+        {
+        }
+    }
+
     /// <summary>Enables the system proxy for the endpoint, keeping the first snapshot for restoration.</summary>
-    public static void Enable(ProxyEndpoint? endpoint)
+    public static void Enable(ProxyEndpoint? endpoint, string? customBypass = null)
     {
         if (!IsSupported)
             return;
@@ -233,6 +335,78 @@ public static class SystemProxyService
             return;
         }
 
+        var desiredBypass = NormalizeBypassList(customBypass ?? BypassProvider?.Invoke());
+
+        lock (Gate)
+        {
+            _active = false;
+            RegistryKey? key = null;
+            var wroteAny = false;
+            try
+            {
+                key = Registry.CurrentUser.CreateSubKey(InternetSettingsKeyPath, true);
+                if (key is null)
+                    return;
+
+                if (_snapshot is null)
+                {
+                    _snapshot = LoadPersistedSnapshot() ?? ProxySnapshot.Capture(key);
+                    SavePersistedSnapshot(_snapshot);
+                }
+
+                var alreadyEnabled = key.GetValue("ProxyEnable") is int enabled && enabled == 1;
+                var currentServer = key.GetValue("ProxyServer") as string;
+                var currentOverride = key.GetValue("ProxyOverride") as string;
+                var autoDetectEnabled = key.GetValue("AutoDetect") is int autoDetect && autoDetect != 0;
+                var targetOverride = desiredBypass.Length > 0
+                    ? desiredBypass
+                    : !string.IsNullOrEmpty(currentOverride) ? currentOverride : "<local>";
+                if (alreadyEnabled &&
+                    string.Equals(currentServer, endpoint.Value, StringComparison.Ordinal) &&
+                    string.Equals(currentOverride, targetOverride, StringComparison.Ordinal) &&
+                    key.GetValue("AutoConfigURL") is null &&
+                    !autoDetectEnabled)
+                {
+                    _active = true;
+                    return;
+                }
+
+                wroteAny = true;
+                key.SetValue("ProxyServer", endpoint.Value, RegistryValueKind.String);
+                key.SetValue("ProxyOverride", targetOverride, RegistryValueKind.String);
+                // A PAC script takes precedence over ProxyServer; remove it while our proxy is active.
+                key.DeleteValue("AutoConfigURL", false);
+                key.SetValue("AutoDetect", 0, RegistryValueKind.DWord);
+                key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+                NotifySettingsChanged();
+                _active = true;
+                Diag.Log($"SystemProxy: enabled {endpoint.Description} ({endpoint.Value}) bypass='{targetOverride}'");
+            }
+            catch (Exception ex)
+            {
+                _active = false;
+                if (wroteAny && key is not null && _snapshot is { } snapshot)
+                {
+                    try { snapshot.Restore(key); NotifySettingsChanged(); } catch { }
+                }
+                Diag.Exception("SystemProxy.Enable", ex);
+            }
+            finally
+            {
+                key?.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Restores the saved snapshot if one exists; otherwise forces Windows ProxyEnable = 0
+    /// so the user can recover immediately from a stuck proxy state.
+    /// </summary>
+    public static (bool Ok, string Error) ForceReset()
+    {
+        if (!IsSupported)
+            return (false, "System proxy reset is only available on Windows.");
+
         lock (Gate)
         {
             _active = false;
@@ -240,37 +414,28 @@ public static class SystemProxyService
             {
                 using var key = Registry.CurrentUser.CreateSubKey(InternetSettingsKeyPath, true);
                 if (key is null)
-                    return;
+                    return (false, "Unable to open Windows Internet Settings registry key.");
 
-                _snapshot ??= ProxySnapshot.Capture(key);
-                var alreadyEnabled = key.GetValue("ProxyEnable") is int enabled && enabled == 1;
-                var currentServer = key.GetValue("ProxyServer") as string;
-                var autoDetectEnabled = key.GetValue("AutoDetect") is int autoDetect && autoDetect != 0;
-                if (alreadyEnabled &&
-                    string.Equals(currentServer, endpoint.Value, StringComparison.Ordinal) &&
-                    key.GetValue("AutoConfigURL") is null &&
-                    !autoDetectEnabled &&
-                    key.GetValue("ProxyOverride") is string { Length: > 0 })
+                var snapshot = _snapshot ?? LoadPersistedSnapshot();
+                if (snapshot is not null)
                 {
-                    _active = true;
-                    return;
+                    snapshot.Restore(key);
+                    _snapshot = null;
+                    DeletePersistedSnapshot();
+                    Diag.Log("SystemProxy: force-reset restored saved snapshot");
                 }
-
-                key.SetValue("ProxyServer", endpoint.Value, RegistryValueKind.String);
-                if (key.GetValue("ProxyOverride") is not string { Length: > 0 })
-                    key.SetValue("ProxyOverride", "<local>", RegistryValueKind.String);
-                // A PAC script takes precedence over ProxyServer; remove it while our proxy is active.
-                key.DeleteValue("AutoConfigURL", false);
-                key.SetValue("AutoDetect", 0, RegistryValueKind.DWord);
-                key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+                else
+                {
+                    key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                    Diag.Log("SystemProxy: force-reset disabled ProxyEnable");
+                }
                 NotifySettingsChanged();
-                _active = true;
-                Diag.Log($"SystemProxy: enabled {endpoint.Description} ({endpoint.Value})");
+                return (true, "");
             }
             catch (Exception ex)
             {
-                _active = false;
-                Diag.Exception("SystemProxy.Enable", ex);
+                Diag.Exception("SystemProxy.ForceReset", ex);
+                return (false, ex.Message);
             }
         }
     }
@@ -284,7 +449,8 @@ public static class SystemProxyService
         lock (Gate)
         {
             _active = false;
-            if (_snapshot is not { } snapshot)
+            var snapshot = _snapshot ?? LoadPersistedSnapshot();
+            if (snapshot is null)
                 return;
 
             try
@@ -295,6 +461,7 @@ public static class SystemProxyService
 
                 snapshot.Restore(key);
                 _snapshot = null;
+                DeletePersistedSnapshot();
                 Diag.Log("SystemProxy: restored previous settings");
                 NotifySettingsChanged();
             }
@@ -363,8 +530,9 @@ public static class SystemProxyService
             return (address, "");
         }
 
+        var firstColon = address.IndexOf(':');
         var lastColon = address.LastIndexOf(':');
-        if (lastColon <= 0)
+        if (lastColon <= 0 || firstColon != lastColon)
             return (address, "");
         return (address[..lastColon], address[(lastColon + 1)..]);
     }

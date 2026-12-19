@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -13,13 +15,15 @@ namespace ShadowsocksGoGui.Services;
 /// </summary>
 internal static class AtomicFile
 {
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+
     // Settings, profiles, rule sets and subscriptions can be saved from different threads
     // (autosave timer, shutdown flush, background downloads). Serialize replacements so a
     // save cannot race another save of the same path or overwrite its backup.
     private static readonly object Gate = new();
 
     /// <summary>Writes UTF-8 (no BOM) text to a temporary file and swaps it in atomically.</summary>
-    public static void WriteAllText(string path, string text)
+    public static void WriteAllText(string path, string text, bool keepBackup = true)
     {
         var full = Path.GetFullPath(path);
         var dir = Path.GetDirectoryName(full);
@@ -31,14 +35,35 @@ internal static class AtomicFile
         {
             try
             {
-                File.WriteAllText(temp, text, new UTF8Encoding(false));
-                ReplaceCore(temp, full, full + ".bak");
+                WriteTempDurable(temp, text);
+                ReplaceCore(temp, full, keepBackup ? full + ".bak" : null);
             }
             finally
             {
                 TryDelete(temp);
             }
         }
+    }
+
+    private static void WriteTempDurable(string tempPath, string text)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            BufferSize = 16 * 1024,
+        };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        using var stream = new FileStream(tempPath, options);
+        using (var writer = new StreamWriter(stream, Utf8NoBom, 16 * 1024, leaveOpen: true))
+        {
+            writer.Write(text);
+            writer.Flush();
+        }
+        stream.Flush(flushToDisk: true);
     }
 
     /// <summary>
@@ -54,9 +79,18 @@ internal static class AtomicFile
     private static void ReplaceCore(string source, string destination, string? backup)
     {
         if (File.Exists(destination))
+        {
             File.Replace(source, destination, backup, ignoreMetadataErrors: true);
-        else
+            return;
+        }
+        try
+        {
             File.Move(source, destination);
+        }
+        catch (IOException) when (File.Exists(destination))
+        {
+            File.Replace(source, destination, backup, ignoreMetadataErrors: true);
+        }
     }
 
     /// <summary>
@@ -104,22 +138,55 @@ internal static class AtomicFile
     public static async Task<long> CopyAsync(Stream source, Stream destination, long maxBytes,
         long totalBytes, IProgress<(long Received, long Total)>? progress, CancellationToken ct = default)
     {
-        var buffer = new byte[81920];
-        long total = 0;
-        while (true)
+        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+        try
         {
-            var read = await source.ReadAsync(buffer, ct).ConfigureAwait(false);
-            if (read == 0)
-                return total;
+            long total = 0;
+            long lastReportedBytes = 0;
+            var lastReportedAt = Stopwatch.GetTimestamp();
+            while (true)
+            {
+                var read = await source.ReadAsync(buffer.AsMemory(0, 81920), ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    if (progress is not null && total != lastReportedBytes)
+                        progress.Report((total, totalBytes));
+                    return total;
+                }
 
-            total += read;
-            if (total > maxBytes)
-                throw new InvalidDataException(
-                    $"Data exceeded the {maxBytes / (1024 * 1024)} MB limit and was rejected.");
+                total += read;
+                if (total > maxBytes)
+                    throw new InvalidDataException(
+                        $"Data exceeded the {FormatByteLimit(maxBytes)} limit and was rejected.");
 
-            await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-            progress?.Report((total, totalBytes));
+                await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                if (progress is not null)
+                {
+                    var now = Stopwatch.GetTimestamp();
+                    if (lastReportedBytes == 0 ||
+                        total - lastReportedBytes >= 64 * 1024 ||
+                        Stopwatch.GetElapsedTime(lastReportedAt, now) >= TimeSpan.FromMilliseconds(100))
+                    {
+                        lastReportedBytes = total;
+                        lastReportedAt = now;
+                        progress.Report((total, totalBytes));
+                    }
+                }
+            }
         }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    public static string FormatByteLimit(long bytes)
+    {
+        if (bytes >= 1024L * 1024)
+            return $"{bytes / (1024.0 * 1024):0.##} MB";
+        if (bytes >= 1024)
+            return $"{bytes / 1024.0:0.##} KB";
+        return $"{bytes} B";
     }
 
     /// <summary>Computes the lowercase hex SHA-256 digest of a file.</summary>
@@ -149,12 +216,21 @@ internal static class AtomicFile
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
             return;
 
-        foreach (var file in Directory.EnumerateFiles(dir))
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        try
         {
-            var name = Path.GetFileName(file);
-            if (name.StartsWith(fileName + ".", StringComparison.Ordinal) &&
-                name.EndsWith(".tmp", StringComparison.Ordinal))
-                TryDelete(file);
+            foreach (var file in Directory.EnumerateFiles(dir))
+            {
+                var name = Path.GetFileName(file);
+                if (name.StartsWith(fileName + ".", comparison) &&
+                    name.EndsWith(".tmp", comparison))
+                    TryDelete(file);
+            }
+        }
+        catch
+        {
         }
     }
 

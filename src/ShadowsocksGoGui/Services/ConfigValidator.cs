@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -72,6 +73,11 @@ public static class ConfigValidator
         if (cfg.Servers.Count == 0)
             Err("v.noServers", "servers");
 
+        // Share TCP/UDP listener address sets across servers so cross-server port conflicts are caught.
+        // Value is true when every existing listener on that address has reusePort enabled.
+        var tcpAddresses = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var udpAddresses = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
         for (var i = 0; i < cfg.Servers.Count; i++)
         {
             var s = cfg.Servers[i];
@@ -93,12 +99,17 @@ public static class ConfigValidator
             if (Protocols.IsDirect(s.Protocol) && string.IsNullOrWhiteSpace(s.TunnelRemoteAddress))
                 Err("v.serverDirectNeedsTunnel", path, label);
 
-            if (Protocols.IsHttp(s.Protocol) && s.Http.EnableTls)
+            if (Protocols.IsHttp(s.Protocol))
             {
-                if (string.IsNullOrWhiteSpace(s.Http.CertList))
-                    Err("v.serverHttpTlsNoCert", path, label);
-                else if (!certNames.Contains(s.Http.CertList))
-                    Err("v.apiUnknownCert", path, label, s.Http.CertList);
+                if (s.Http.EnableTls)
+                {
+                    if (string.IsNullOrWhiteSpace(s.Http.CertList))
+                        Err("v.serverHttpTlsNoCert", path, label);
+                    else if (!certNames.Contains(s.Http.CertList))
+                        Err("v.serverHttpUnknownCert", path, label, s.Http.CertList);
+                }
+                if (s.Http.ClientCas.Length > 0 && !poolNames.Contains(s.Http.ClientCas))
+                    Err("v.unknownPool", path, label, s.Http.ClientCas);
             }
 
             if (Protocols.IsSs2022(s.Protocol))
@@ -116,22 +127,29 @@ public static class ConfigValidator
                 Err("v.udpMtu", path, label);
 
             if (s.Listen.Length > 0 || s.EnableTcp || s.EnableUdp)
+            {
                 Warn("v.legacyServer", path, label);
+                if (s.Listen.Length > 0)
+                {
+                    if (s.EnableTcp)
+                        TrackListenerAddress(tcpAddresses, s.Listen, reusePort: false, path, Err);
+                    if (s.EnableUdp)
+                        TrackListenerAddress(udpAddresses, s.Listen, reusePort: false, path, Err);
+                }
+            }
             if (s.UnsafeFallbackAddress.Length > 0 || s.UnsafeRequestStreamPrefix.Length > 0 || s.UnsafeResponseStreamPrefix.Length > 0)
                 Warn("v.unsafeTaint", path, label);
 
-            var tcpAddresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var udpAddresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (var j = 0; j < s.TcpListeners.Count; j++)
             {
                 var l = s.TcpListeners[j];
-                CheckListener(l.Network, new[] { "tcp", "tcp4", "tcp6" }, l.Address, $"{path}.tcpListeners[{j}]", label,
+                CheckListener(l.Network, TcpNetworks, l.Address, $"{path}.tcpListeners[{j}]", label,
                     tcpAddresses, l.ReusePort, Err);
             }
             for (var j = 0; j < s.UdpListeners.Count; j++)
             {
                 var l = s.UdpListeners[j];
-                CheckListener(l.Network, new[] { "udp", "udp4", "udp6" }, l.Address, $"{path}.udpListeners[{j}]", label,
+                CheckListener(l.Network, UdpNetworks, l.Address, $"{path}.udpListeners[{j}]", label,
                     udpAddresses, l.ReusePort, Err);
             }
             for (var j = 0; j < s.UnixListeners.Count; j++)
@@ -147,12 +165,15 @@ public static class ConfigValidator
         // ------------------------------------------------------------------
         // Clients
         // ------------------------------------------------------------------
-        foreach (var c in cfg.Clients)
+        for (var i = 0; i < cfg.Clients.Count; i++)
         {
-            var label = string.IsNullOrWhiteSpace(c.Name) ? "client" : c.Name;
+            var c = cfg.Clients[i];
+            var label = string.IsNullOrWhiteSpace(c.Name) ? $"clients[{i}]" : c.Name;
             var path = $"clients[{label}]";
             if (string.IsNullOrWhiteSpace(c.Name))
-                Err("v.clientNameEmpty", path, 0);
+                Err("v.clientNameEmpty", path, i + 1);
+            else if (string.Equals(c.Name, "reject", StringComparison.Ordinal))
+                Err("v.reservedClientName", path, label);
             else if (!clientNames.Add(c.Name))
                 Err("v.clientDupName", path, c.Name);
 
@@ -172,6 +193,8 @@ public static class ConfigValidator
             }
             if (c.EnableUdp && c.Mtu > 0 && c.Mtu < 1280)
                 Err("v.udpMtu", path, label);
+            if (c.PaddingPolicy is not ("" or "PadPlainDNS" or "PadAll" or "NoPadding"))
+                Err("v.badPaddingPolicy", path, c.PaddingPolicy);
 
             if (Protocols.IsSs2022(c.Protocol))
             {
@@ -185,19 +208,29 @@ public static class ConfigValidator
                 }
             }
 
-            if (Protocols.IsHttp(c.Protocol) && c.Http.CertList.Length > 0 && !certNames.Contains(c.Http.CertList))
-                Err("v.apiUnknownCert", path, label, c.Http.CertList);
+            if (Protocols.IsHttp(c.Protocol))
+            {
+                if (c.Http.CertList.Length > 0 && !certNames.Contains(c.Http.CertList))
+                    Err("v.clientHttpUnknownCert", path, label, c.Http.CertList);
+                if (c.Http.RootCas.Length > 0 && !poolNames.Contains(c.Http.RootCas))
+                    Err("v.unknownPool", path, label, c.Http.RootCas);
+            }
         }
 
         // ------------------------------------------------------------------
         // Client groups
         // ------------------------------------------------------------------
-        foreach (var g in cfg.ClientGroups)
+        for (var i = 0; i < cfg.ClientGroups.Count; i++)
         {
-            var label = string.IsNullOrWhiteSpace(g.Name) ? "group" : g.Name;
+            var g = cfg.ClientGroups[i];
+            var label = string.IsNullOrWhiteSpace(g.Name) ? $"clientGroups[{i}]" : g.Name;
             var path = $"clientGroups[{label}]";
             if (string.IsNullOrWhiteSpace(g.Name))
-                Err("v.groupNameEmpty", path, 0);
+                Err("v.groupNameEmpty", path, i + 1);
+            else if (string.Equals(g.Name, "reject", StringComparison.Ordinal))
+                Err("v.reservedClientName", path, label);
+            else if (clientNames.Contains(g.Name))
+                Err("v.groupClientCollision", path, g.Name);
             else if (!groupNames.Add(g.Name))
                 Err("v.groupDupName", path, g.Name);
 
@@ -210,22 +243,24 @@ public static class ConfigValidator
                     Err("v.groupUnknownClient", path, label, name);
             }
 
-            foreach (var policy in new[] { g.Tcp.Policy, g.Udp.Policy })
-            {
-                if (policy is not ("round-robin" or "random" or "availability" or "latency" or "min-max-latency"))
-                    Err("v.groupBadPolicy", path, label, policy);
-            }
+            if (g.Tcp.Clients.Count > 0 && !IsValidGroupPolicy(g.Tcp.Policy))
+                Err("v.groupBadPolicy", path, label, g.Tcp.Policy);
+            if (g.Udp.Clients.Count > 0 && !IsValidGroupPolicy(g.Udp.Policy))
+                Err("v.groupBadPolicy", path, label, g.Udp.Policy);
         }
+
+        var allClients = clientNames.Concat(groupNames).ToHashSet(StringComparer.Ordinal);
 
         // ------------------------------------------------------------------
         // DNS resolvers
         // ------------------------------------------------------------------
-        foreach (var d in cfg.Dns)
+        for (var i = 0; i < cfg.Dns.Count; i++)
         {
-            var label = string.IsNullOrWhiteSpace(d.Name) ? "resolver" : d.Name;
+            var d = cfg.Dns[i];
+            var label = string.IsNullOrWhiteSpace(d.Name) ? $"dns[{i}]" : d.Name;
             var path = $"dns[{label}]";
             if (string.IsNullOrWhiteSpace(d.Name))
-                Err("v.dnsNameEmpty", path, 0);
+                Err("v.dnsNameEmpty", path, i + 1);
             else if (!resolverNames.Add(d.Name))
                 Err("v.dnsDupName", path, d.Name);
 
@@ -239,15 +274,13 @@ public static class ConfigValidator
             }
             else
             {
-                if (d.AddrPort.Length == 0)
-                    Err("v.dnsNoAddr", path, label);
-                else if (!LooksLikeHostPort(d.AddrPort))
+                if (d.AddrPort.Length == 0 || !LooksLikeHostPort(d.AddrPort))
                     Err("v.dnsNoAddr", path, label);
                 if (d.TcpClientName.Length == 0 && d.UdpClientName.Length == 0)
                     Err("v.dnsNoClient", path, label);
-                if (d.TcpClientName.Length > 0 && !clientNames.Contains(d.TcpClientName))
+                if (d.TcpClientName.Length > 0 && !allClients.Contains(d.TcpClientName))
                     Err("v.dnsUnknownClient", path, label, d.TcpClientName);
-                if (d.UdpClientName.Length > 0 && !clientNames.Contains(d.UdpClientName))
+                if (d.UdpClientName.Length > 0 && !allClients.Contains(d.UdpClientName))
                     Err("v.dnsUnknownClient", path, label, d.UdpClientName);
             }
         }
@@ -255,11 +288,12 @@ public static class ConfigValidator
         // ------------------------------------------------------------------
         // Router declarations
         // ------------------------------------------------------------------
-        foreach (var ds in cfg.Router.DomainSets)
+        for (var i = 0; i < cfg.Router.DomainSets.Count; i++)
         {
+            var ds = cfg.Router.DomainSets[i];
             if (string.IsNullOrWhiteSpace(ds.Name))
             {
-                Err("v.routeNameEmpty", "router.domainSets", 0);
+                Err("v.domainSetNameEmpty", $"router.domainSets[{i}]", i + 1);
                 continue;
             }
             if (!domainSetNames.Add(ds.Name))
@@ -268,11 +302,12 @@ public static class ConfigValidator
                 Err("v.badSetType", "router.domainSets", ds.Name, ds.Type);
             WarnIfFileMissing(ds.Path, "router.domainSets", ds.Name, Warn, pathBase);
         }
-        foreach (var ps in cfg.Router.PrefixSets)
+        for (var i = 0; i < cfg.Router.PrefixSets.Count; i++)
         {
+            var ps = cfg.Router.PrefixSets[i];
             if (string.IsNullOrWhiteSpace(ps.Name))
             {
-                Err("v.routeNameEmpty", "router.prefixSets", 0);
+                Err("v.prefixSetNameEmpty", $"router.prefixSets[{i}]", i + 1);
                 continue;
             }
             if (!prefixSetNames.Add(ps.Name))
@@ -280,12 +315,12 @@ public static class ConfigValidator
             WarnIfFileMissing(ps.Path, "router.prefixSets", ps.Name, Warn, pathBase);
         }
 
-        var allClients = clientNames.Concat(groupNames).ToHashSet(StringComparer.Ordinal);
         CheckDefaultClient(cfg.Router.DefaultTcpClientName, "router.defaultTcpClientName", "TCP", allClients, Err);
         CheckDefaultClient(cfg.Router.DefaultUdpClientName, "router.defaultUdpClientName", "UDP", allClients, Err);
 
         var geoNeeded = false;
         var hasResolver = cfg.Dns.Count > 0;
+        var missingGeoDb = string.IsNullOrWhiteSpace(cfg.Router.GeoLite2CountryDbPath);
 
         for (var i = 0; i < cfg.Router.Routes.Count; i++)
         {
@@ -294,7 +329,7 @@ public static class ConfigValidator
             var path = $"router.routes[{i}]";
 
             if (string.IsNullOrWhiteSpace(r.Name))
-                Err("v.routeNameEmpty", path, i);
+                Err("v.routeNameEmpty", path, i + 1);
             else if (r.Name == "default")
                 Err("v.routeNameDefault", path, r.Name);
 
@@ -317,18 +352,23 @@ public static class ConfigValidator
                 if (!prefixSetNames.Contains(ds))
                     Err("v.routeMissingPrefixSet", path, label, ds);
 
-            if ((r.ToMatchedDomainExpectedPrefixes.Count > 0 || r.ToMatchedDomainExpectedPrefixSets.Count > 0 ||
-                 r.ToMatchedDomainExpectedGeoIpCountries.Count > 0) &&
-                r.ToDomains.Count == 0 && r.ToDomainSets.Count == 0)
+            var hasExpectedDomainRules = r.ToMatchedDomainExpectedPrefixes.Count > 0 ||
+                                         r.ToMatchedDomainExpectedPrefixSets.Count > 0 ||
+                                         r.ToMatchedDomainExpectedGeoIpCountries.Count > 0;
+            if (hasExpectedDomainRules && r.ToDomains.Count == 0 && r.ToDomainSets.Count == 0)
                 Err("v.routeNoDomainCriteria", path, label);
 
-            if (r.FromGeoIpCountries.Count > 0 || r.ToGeoIpCountries.Count > 0 || r.ToMatchedDomainExpectedGeoIpCountries.Count > 0)
+            var routeNeedsGeo = r.FromGeoIpCountries.Count > 0 || r.ToGeoIpCountries.Count > 0 || r.ToMatchedDomainExpectedGeoIpCountries.Count > 0;
+            if (routeNeedsGeo)
+            {
                 geoNeeded = true;
+                if (missingGeoDb)
+                    Err("v.routeGeoNoDb", path, label);
+            }
 
-            var needsResolution = r.ToPrefixes.Count > 0 || r.ToPrefixSets.Count > 0 || r.ToGeoIpCountries.Count > 0 ||
-                                  r.ToMatchedDomainExpectedPrefixes.Count > 0 || r.ToMatchedDomainExpectedPrefixSets.Count > 0 ||
-                                  r.ToMatchedDomainExpectedGeoIpCountries.Count > 0;
-            if (needsResolution && !r.DisableNameResolutionForIpRules && !hasResolver && r.Resolver.Length == 0)
+            var needsIpResolution = r.ToPrefixes.Count > 0 || r.ToPrefixSets.Count > 0 || r.ToGeoIpCountries.Count > 0;
+            var needsResolver = hasExpectedDomainRules || (needsIpResolution && !r.DisableNameResolutionForIpRules);
+            if (needsResolver && !hasResolver && r.Resolver.Length == 0)
                 Err("v.routeNoResolver", path, label);
 
             CheckPorts(r.FromPorts, r.FromPortRanges, path, label, "v.routePortRange", Err);
@@ -336,10 +376,7 @@ public static class ConfigValidator
             CheckPrefixes(r.FromPrefixes.Concat(r.ToPrefixes).Concat(r.ToMatchedDomainExpectedPrefixes), path, label, Err);
         }
 
-        if (geoNeeded && string.IsNullOrWhiteSpace(cfg.Router.GeoLite2CountryDbPath))
-            foreach (var r in cfg.Router.Routes)
-                Err("v.routeGeoNoDb", $"router.routes[{r.Name}]", r.Name);
-        if (!string.IsNullOrWhiteSpace(cfg.Router.GeoLite2CountryDbPath))
+        if (!missingGeoDb)
         {
             if (geoNeeded)
                 ReportIfPathMissing(cfg.Router.GeoLite2CountryDbPath, "router", Err, pathBase);
@@ -353,28 +390,37 @@ public static class ConfigValidator
         // ------------------------------------------------------------------
         // API
         // ------------------------------------------------------------------
-        if (cfg.Api.Enabled && cfg.Api.Listeners.Count == 0)
-            Err("v.apiNoListeners", "api.listeners");
-        for (var i = 0; i < cfg.Api.Listeners.Count; i++)
+        if (cfg.Api.Enabled)
         {
-            var l = cfg.Api.Listeners[i];
-            if (l.Network is not ("tcp" or "tcp4"))
-                Err("v.listenerNetwork", $"api.listeners[{i}]", "API", l.Network);
-            if (string.IsNullOrWhiteSpace(l.Address))
-                Err("v.listenerAddressEmpty", $"api.listeners[{i}]", "API");
-            else if (!IsLoopbackListener(l.Address))
+            if (cfg.Api.Listeners.Count == 0)
+                Err("v.apiNoListeners", "api.listeners");
+            for (var i = 0; i < cfg.Api.Listeners.Count; i++)
             {
-                if (string.IsNullOrWhiteSpace(cfg.Api.SecretPath))
-                    Err("v.apiRemoteNoSecret", $"api.listeners[{i}]", l.Address);
-                if (!l.EnableTls)
-                    Warn("v.apiRemoteNoTls", $"api.listeners[{i}]", l.Address);
-            }
-            if (l.EnableTls)
-            {
-                if (string.IsNullOrWhiteSpace(l.CertList))
-                    Err("v.apiCertMissing", $"api.listeners[{i}]", i + 1);
-                else if (!certNames.Contains(l.CertList))
-                    Err("v.apiUnknownCert", $"api.listeners[{i}]", i + 1, l.CertList);
+                var l = cfg.Api.Listeners[i];
+                if (l.Network is not ("tcp" or "tcp4"))
+                    Err("v.listenerNetwork", $"api.listeners[{i}]", "API", l.Network);
+                if (string.IsNullOrWhiteSpace(l.Address))
+                    Err("v.listenerAddressEmpty", $"api.listeners[{i}]", "API");
+                else
+                {
+                    TrackListenerAddress(tcpAddresses, l.Address, l.ReusePort, $"api.listeners[{i}]", Err);
+                    if (!IsLoopbackListener(l.Address))
+                    {
+                        if (string.IsNullOrWhiteSpace(cfg.Api.SecretPath))
+                            Err("v.apiRemoteNoSecret", $"api.listeners[{i}]", l.Address);
+                        if (!l.EnableTls)
+                            Warn("v.apiRemoteNoTls", $"api.listeners[{i}]", l.Address);
+                    }
+                }
+                if (l.EnableTls)
+                {
+                    if (string.IsNullOrWhiteSpace(l.CertList))
+                        Err("v.apiCertMissing", $"api.listeners[{i}]", i + 1);
+                    else if (!certNames.Contains(l.CertList))
+                        Err("v.apiUnknownCert", $"api.listeners[{i}]", i + 1, l.CertList);
+                }
+                if (l.ClientCas.Length > 0 && !poolNames.Contains(l.ClientCas))
+                    Err("v.unknownPool", $"api.listeners[{i}]", $"API #{i + 1}", l.ClientCas);
             }
         }
 
@@ -433,15 +479,40 @@ public static class ConfigValidator
         return IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip);
     }
 
+    private static readonly string[] TcpNetworks = ["tcp", "tcp4", "tcp6"];
+    private static readonly string[] UdpNetworks = ["udp", "udp4", "udp6"];
+
+    private static bool IsValidGroupPolicy(string policy) =>
+        policy is "round-robin" or "random" or "availability" or "latency" or "min-max-latency";
+
+    private static void TrackListenerAddress(
+        Dictionary<string, bool> addresses, string address, bool reusePort, string path,
+        Action<string, string, object?[]> err)
+    {
+        var key = address.Trim();
+        if (key.Length == 0)
+            return;
+        if (addresses.TryGetValue(key, out var allReusePort))
+        {
+            if (!allReusePort || !reusePort)
+                err("v.listenerDuplicate", path, [key]);
+            addresses[key] = allReusePort && reusePort;
+        }
+        else
+        {
+            addresses[key] = reusePort;
+        }
+    }
+
     private static void CheckListener(string network, string[] allowed, string address, string path, string label,
-        HashSet<string> addresses, bool reusePort, Action<string, string, object?[]> err)
+        Dictionary<string, bool> addresses, bool reusePort, Action<string, string, object?[]> err)
     {
         if (!allowed.Contains(network) && network.Length > 0)
-            err("v.listenerNetwork", path, new object?[] { label, network });
+            err("v.listenerNetwork", path, [label, network]);
         if (string.IsNullOrWhiteSpace(address))
-            err("v.listenerAddressEmpty", path, new object?[] { label });
-        else if (!reusePort && !addresses.Add(address))
-            err("v.listenerDuplicate", path, new object?[] { address });
+            err("v.listenerAddressEmpty", path, [label]);
+        else
+            TrackListenerAddress(addresses, address, reusePort, path, err);
     }
 
     private static void CheckPsk(string psk, string protocol, string missingKey, string badLengthKey, string badBase64Key,
@@ -473,15 +544,27 @@ public static class ConfigValidator
 
     private static bool LooksLikeHostPort(string value)
     {
-        if (value.StartsWith('['))
+        var trimmed = value.Trim();
+        if (trimmed.StartsWith('['))
         {
-            var end = value.IndexOf(']');
-            return end > 0 && value.Length > end + 2 && value[end + 1] == ':' &&
-                   int.TryParse(value[(end + 2)..], out var port) && port is > 0 and <= 65535;
+            var end = trimmed.IndexOf(']');
+            if (end <= 1 || trimmed.Length <= end + 2 || trimmed[end + 1] != ':')
+                return false;
+            var host = trimmed[1..end];
+            if (!IPAddress.TryParse(host, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return false;
+            return int.TryParse(trimmed[(end + 2)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port) &&
+                   port is > 0 and <= 65535;
         }
-        var colon = value.LastIndexOf(':');
-        if (colon <= 0) return false;
-        return int.TryParse(value[(colon + 1)..], out var p) && p is > 0 and <= 65535;
+        var firstColon = trimmed.IndexOf(':');
+        var lastColon = trimmed.LastIndexOf(':');
+        if (lastColon <= 0 || firstColon != lastColon)
+            return false;
+        var hostPart = trimmed[..lastColon];
+        if (hostPart.Any(char.IsWhiteSpace))
+            return false;
+        return int.TryParse(trimmed[(lastColon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var p) &&
+               p is > 0 and <= 65535;
     }
 
     private static void CheckPorts(IEnumerable<int> ports, string ranges, string path, string label, string rangeKey,
@@ -489,19 +572,23 @@ public static class ConfigValidator
     {
         foreach (var p in ports)
             if (p is < 0 or > 65535)
-                err(rangeKey, path, new object?[] { label, p });
+                err(rangeKey, path, [label, p]);
         if (string.IsNullOrWhiteSpace(ranges))
             return;
         foreach (var chunk in ranges.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var parts = chunk.Split('-');
-            if (parts.Length > 2 || !int.TryParse(parts[0], out var a) || a is < 0 or > 65535)
+            if (parts.Length > 2 ||
+                !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var a) ||
+                a is < 0 or > 65535)
             {
-                err(rangeKey, path, new object?[] { label, chunk });
+                err(rangeKey, path, [label, chunk]);
                 continue;
             }
-            if (parts.Length == 2 && (!int.TryParse(parts[1], out var b) || b is < 0 or > 65535 || b < a))
-                err(rangeKey, path, new object?[] { label, chunk });
+            if (parts.Length == 2 &&
+                (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var b) ||
+                 b is < 0 or > 65535 || b < a))
+                err(rangeKey, path, [label, chunk]);
         }
     }
 
@@ -510,21 +597,37 @@ public static class ConfigValidator
     {
         foreach (var prefix in prefixes)
             if (!IsPrefix(prefix))
-                err("v.prefixInvalid", path, new object?[] { label, prefix });
+                err("v.prefixInvalid", path, [label, prefix]);
     }
 
-    private static bool IsPrefix(string value)
+    internal static bool IsPrefix(string value)
     {
-        var slash = value.IndexOf('/');
-        var addrText = slash >= 0 ? value[..slash] : value;
-        if (!IPAddress.TryParse(addrText, out var addr))
+        if (string.IsNullOrWhiteSpace(value))
             return false;
-        if (slash < 0)
-            return true;
-        if (!int.TryParse(value[(slash + 1)..], out var bits))
+        var slash = value.IndexOf('/');
+        if (slash <= 0 || slash != value.LastIndexOf('/'))
+            return false;
+        var addrText = value[..slash];
+        if (!TryParseStrictIp(addrText, out var addr))
+            return false;
+        if (!int.TryParse(value[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var bits))
             return false;
         var max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
         return bits >= 0 && bits <= max;
+    }
+
+    internal static bool TryParseStrictIp(string text, out IPAddress address)
+    {
+        address = IPAddress.None;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        // Reject legacy IPv4 shorthands like "1" or "10.1" that .NET accepts but Go's netip rejects.
+        if (!text.Contains(':') && text.Count(c => c == '.') != 3)
+            return false;
+        if (!IPAddress.TryParse(text, out var parsed))
+            return false;
+        address = parsed;
+        return true;
     }
 
     private static void WarnIfFileMissing(string path, string location, string name, Action<string, string, object?[]> warn, string baseDirectory)
