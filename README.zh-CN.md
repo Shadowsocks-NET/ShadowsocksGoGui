@@ -9,6 +9,11 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.6.7 更新
+
+- **Windows 发行包改为 `.zip`（一步直接解压到位）**：Windows 便携资产由 `.tar.zst` 改为 `*-portable.zip`，Windows 10/11 资源管理器与 7-Zip 均可一步直接解压到位，告别 `.tar.zst` 解压两次与双倍磁盘写入（Linux/macOS 保持 `*-portable.tar.zst` 以保留可执行权限位）。
+- **单趟流式解压与零拷贝就地自更新**：GUI 自更新优先下载 `*-portable.zip` 并直接一步解压到程序同目录的 `ShadowsocksGoGui.new`，替换阶段纯同卷原子改名不再二次拷贝；同时升级 `CoreService` 与 `AppUpdateService` 的 `.tar.zst` 解压链路，经由 `BoundedReadStream` 直接流式送入 `TarReader`，不再落盘中间 `.tar` 文件。
+
 ## v1.6.6 更新
 
 - **优化启动速度与内存占用，不再向 `%TEMP%\.net` 解压原生库**：发布构建关闭 `EnableCompressionInSingleFile` 与 `IncludeNativeLibrariesForSelfExtract`。托管程序集以未压缩方式直接内存映射运行（不再启动时解压到私有内存），Avalonia/SkiaSharp 原生库（Windows 下为 `av_libglesv2.dll`、`libHarfBuzzSharp.dll`、`libSkiaSharp.dll`，Linux/macOS 为对应 `.so`/`.dylib`）直接置于程序同目录，消除临时目录重复解压。
@@ -128,7 +133,7 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含便携版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.6.6-windows-x64-portable.zip`。直接使用 Windows 自带资源管理器或 7-Zip 一步解压全部文件（`ShadowsocksGoGui.exe` 与同目录原生 `.dll`）到同一文件夹后运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时，也无需两次解压。原生库随程序同目录存放（不再每次解压到 `%TEMP%\.net`），且已关闭单文件本体压缩（托管程序集直接内存映射加载，避免启动解压耗时与额外内存开销）。
+`ShadowsocksGoGui-v1.6.7-windows-x64-portable.zip`。直接使用 Windows 自带资源管理器或 7-Zip 一步解压全部文件（`ShadowsocksGoGui.exe` 与同目录原生 `.dll`）到同一文件夹后运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时，也无需两次解压。原生库随程序同目录存放（不再每次解压到 `%TEMP%\.net`），且已关闭单文件本体压缩（托管程序集直接内存映射加载，避免启动解压耗时与额外内存开销）。
 
 发布页同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 便携资产：
 

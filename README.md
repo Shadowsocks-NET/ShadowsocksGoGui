@@ -6,6 +6,11 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.6.7
+
+- **Windows portable `.zip` releases (one-step native extraction)**: switched Windows release archives from `.tar.zst` to `*-portable.zip` so Windows 10/11 File Explorer and 7-Zip extract directly in a single step without double-extracting an intermediate `.tar` file (Linux/macOS remain `*-portable.tar.zst` to preserve Unix execute permissions).
+- **Single-pass streaming extraction & zero-copy in-place self-update**: GUI self-updates now download `*-portable.zip` and extract directly into `ShadowsocksGoGui.new` next to the app for a same-volume rename without copying files a second time; `.tar.zst` extraction in both `CoreService` and `AppUpdateService` now streams `DecompressionStream` directly into `TarReader` via `BoundedReadStream` with no intermediate `.tar` written to disk.
+
 ## What's new in v1.6.6
 
 - **Faster startup, lower memory usage, and zero `%TEMP%\.net` extraction**: disabled `EnableCompressionInSingleFile` and `IncludeNativeLibrariesForSelfExtract` in release/CI builds. Managed assemblies stay in an uncompressed single-file host and are memory-mapped directly from disk (no runtime decompression into private memory), while Avalonia/SkiaSharp native libraries (`av_libglesv2.dll`, `libHarfBuzzSharp.dll`, `libSkiaSharp.dll` on Windows; `.so`/`.dylib` on Linux/macOS) sit side-by-side next to the executable instead of extracting to `%TEMP%\.net`.
@@ -125,7 +130,7 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained portable build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.6.6-windows-x64-portable.zip`. Extract all files (`ShadowsocksGoGui.exe` and its companion native `.dll`s) into a folder in one step with Windows Explorer or 7-Zip and run `ShadowsocksGoGui.exe`; no .NET runtime is required. Native libraries stay next to the executable instead of self-extracting to `%TEMP%\.net`, and single-file compression is disabled so assemblies are memory-mapped directly without decompression overhead.
+`ShadowsocksGoGui-v1.6.7-windows-x64-portable.zip`. Extract all files (`ShadowsocksGoGui.exe` and its companion native `.dll`s) into a folder in one step with Windows Explorer or 7-Zip and run `ShadowsocksGoGui.exe`; no .NET runtime is required. Native libraries stay next to the executable instead of self-extracting to `%TEMP%\.net`, and single-file compression is disabled so assemblies are memory-mapped directly without decompression overhead.
 
 Releases provide Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 portable archives:
 
