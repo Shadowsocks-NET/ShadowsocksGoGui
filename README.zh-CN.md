@@ -128,12 +128,12 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含便携版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.6.6-windows-x64-portable.tar.zst`。将压缩包内全部文件（`ShadowsocksGoGui.exe` 与同目录原生 `.dll`）解压到同一文件夹后运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。原生库随程序同目录存放（不再每次解压到 `%TEMP%\.net`），且已关闭单文件本体压缩（托管程序集直接内存映射加载，避免启动解压耗时与额外内存开销）。
-`tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
+`ShadowsocksGoGui-v1.6.6-windows-x64-portable.zip`。直接使用 Windows 自带资源管理器或 7-Zip 一步解压全部文件（`ShadowsocksGoGui.exe` 与同目录原生 `.dll`）到同一文件夹后运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时，也无需两次解压。原生库随程序同目录存放（不再每次解压到 `%TEMP%\.net`），且已关闭单文件本体压缩（托管程序集直接内存映射加载，避免启动解压耗时与额外内存开销）。
 
 发布页同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 便携资产：
 
-- Windows / Linux / macOS：`*-portable.tar.zst`
+- Windows：`*-portable.zip`（Windows 原生一步直接解压到位）
+- Linux / macOS：`*-portable.tar.zst`（保留 Unix 可执行权限位，可直接 `tar --zstd -xf` 解压）
 - 校验文件：`SHA256SUMS.txt`
 
 macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
@@ -156,8 +156,8 @@ macOS 资产未签名/未公证，首次运行可能需要右键选择“打开�
   以及把节点添加为客户端、合并为客户端组或直接新建 profile。
   ss-go v1.15 只实现 Shadowsocks 2022，经典 AEAD 节点会标记为不可用。
 - **设置 / Settings**：核心路径（留空时自动在数据目录 `core/`、程序目录和 `PATH` 中查找）、
-  版本检测、GitHub Releases 更新检查与自动下载、GUI 自身更新（下载 `*-portable.tar.zst`、校验 SHA-256、
-  替换当前程序文件并重启）、界面语言（简体中文/English）、主题、日志级别、
+  版本检测、GitHub Releases 更新检查与自动下载、GUI 自身更新（下载 `*-portable.zip`、校验 SHA-256、
+  一步直接解压并替换当前程序文件后重启）、界面语言（简体中文/English）、主题、日志级别、
   流量刷新间隔、删除前确认、启动时检查订阅更新等。
 - **托盘与开机启动 / Tray & startup**：可启用托盘图标并在关闭窗口后继续后台运行；支持登录 Windows
   后自动启动（当前用户 `Run` 注册表，仅便携 exe）、启动时最小化到托盘，并可指定一个固定配置或
@@ -204,7 +204,7 @@ macOS/Linux 可用对应的 RID，例如 `osx-arm64`、`linux-x64`。
 
 构建目标只区分操作系统和 CPU 架构（x64/arm64）；`x86-64-v2/v3/v4` 不是 .NET RID，不单独打包。
 
-发布工作流所有平台统一产出 `*-portable.tar.zst`（关闭单文件本体压缩与原生库自解压，避免启动解压到内存及 `%TEMP%\.net`）：Windows 的 `*-portable.tar.zst` 供 GUI 自更新使用，Linux/macOS 也使用 `*-portable.tar.zst`。工作流会生成汇总的 `SHA256SUMS.txt`。macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
+发布工作流为 Windows 产出 `*-portable.zip`（Windows 原生一步解压到位，同时供 GUI 自更新单趟流式解压），为 Linux/macOS 产出 `*-portable.tar.zst`（关闭单文件本体压缩与原生库自解压，避免启动解压到内存及 `%TEMP%\.net`）。工作流会生成汇总的 `SHA256SUMS.txt`。macOS 资产未签名/未公证，首次运行可能需要右键选择“打开”；Linux 需要常规桌面图形库。
 
 Release tag 必须指向包含该工作流的提交，工作流会按 tag 去掉前缀 `v` 后覆盖 exe 的版本号。
 

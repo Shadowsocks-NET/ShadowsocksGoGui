@@ -276,3 +276,85 @@ internal static class AtomicFile
         try { File.Delete(path); } catch { }
     }
 }
+
+/// <summary>
+/// Forward-only stream wrapper that enforces a hard upper bound on bytes read from an
+/// untrusted decompression stream so archives can be parsed in a single pass without
+/// materializing an intermediate uncompressed file on disk.
+/// </summary>
+internal sealed class BoundedReadStream : Stream
+{
+    private readonly Stream _inner;
+    private readonly long _maxBytes;
+    private readonly bool _leaveOpen;
+    private long _totalRead;
+
+    public BoundedReadStream(Stream inner, long maxBytes, bool leaveOpen = false)
+    {
+        _inner = inner;
+        _maxBytes = maxBytes;
+        _leaveOpen = leaveOpen;
+    }
+
+    public override bool CanRead => _inner.CanRead;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position
+    {
+        get => _totalRead;
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) =>
+        Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        var read = _inner.Read(buffer);
+        Account(read);
+        return read;
+    }
+
+    public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        await ReadAsync(buffer.AsMemory(offset, count), cancellationToken).ConfigureAwait(false);
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        var read = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        Account(read);
+        return read;
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !_leaveOpen)
+            _inner.Dispose();
+        base.Dispose(disposing);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (!_leaveOpen)
+            await _inner.DisposeAsync().ConfigureAwait(false);
+        await base.DisposeAsync().ConfigureAwait(false);
+    }
+
+    private void Account(int read)
+    {
+        if (read <= 0)
+            return;
+        _totalRead += read;
+        if (_totalRead > _maxBytes)
+            throw new InvalidDataException(
+                $"Data exceeded the {AtomicFile.FormatByteLimit(_maxBytes)} limit and was rejected.");
+    }
+}

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Formats.Tar;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -334,9 +335,20 @@ public static class AppUpdateService
         var arch = (processArchitecture ?? RuntimeInformation.ProcessArchitecture) == Architecture.Arm64
             ? "arm64"
             : "x64";
-        var suffix = $"-windows-{arch}-portable.tar.zst";
-        var match = assets.FirstOrDefault(a => a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+        var zipSuffix = $"-windows-{arch}-portable.zip";
+        var match = assets.FirstOrDefault(a => a.Name.EndsWith(zipSuffix, StringComparison.OrdinalIgnoreCase));
         // Windows ARM64 can emulate x64 binaries, but x64 cannot run ARM64 binaries.
+        if (string.IsNullOrEmpty(match.Name) && arch == "arm64")
+        {
+            match = assets.FirstOrDefault(a =>
+                a.Name.EndsWith("-windows-x64-portable.zip", StringComparison.OrdinalIgnoreCase));
+        }
+        // Fallback to portable .tar.zst if a release only ships tar.zst.
+        if (string.IsNullOrEmpty(match.Name))
+        {
+            var tarSuffix = $"-windows-{arch}-portable.tar.zst";
+            match = assets.FirstOrDefault(a => a.Name.EndsWith(tarSuffix, StringComparison.OrdinalIgnoreCase));
+        }
         if (string.IsNullOrEmpty(match.Name) && arch == "arm64")
         {
             match = assets.FirstOrDefault(a =>
@@ -366,7 +378,7 @@ public static class AppUpdateService
             throw new HttpRequestException("Could not read the latest release tag from GitHub.");
 
         var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
-        var assetName = $"ShadowsocksGoGui-{tag}-windows-{arch}-portable.tar.zst";
+        var assetName = $"ShadowsocksGoGui-{tag}-windows-{arch}-portable.zip";
         var release = new AppUpdateRelease
         {
             TagName = tag,
@@ -411,7 +423,18 @@ public static class AppUpdateService
         var stagingDir = Path.Combine(Path.GetTempPath(), "ShadowsocksGoGui-update", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stagingDir);
         AppPaths.RestrictDirectory(stagingDir);
-        var archivePath = Path.Combine(stagingDir, "app.tar.zst");
+        var isZip = IsZipAsset(release.AssetName, release.AssetUrl);
+        var archivePath = Path.Combine(stagingDir, isZip ? "app.zip" : "app.tar.zst");
+
+        // Extract directly into the swap folder next to the running exe when writable,
+        // so the updater performs an in-place same-volume rename with zero extra file copy.
+        string? inPlacePayloadDir = null;
+        if (CanSelfUpdate(out _) &&
+            CurrentExecutablePath is { Length: > 0 } exePath &&
+            Path.GetDirectoryName(exePath) is { Length: > 0 } appDir)
+        {
+            inPlacePayloadDir = Path.Combine(appDir, SwapDirName);
+        }
 
         try
         {
@@ -421,7 +444,7 @@ public static class AppUpdateService
                 var response = tracked.Response;
                 response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength is > MaxArchiveBytes)
-                    return Fail(stagingDir, $"Archive exceeds the {MaxArchiveBytes / (1024 * 1024)} MB limit.");
+                    return Fail(stagingDir, inPlacePayloadDir, $"Archive exceeds the {MaxArchiveBytes / (1024 * 1024)} MB limit.");
                 var total = response.Content.Headers.ContentLength ?? release.AssetSize;
                 await using var source = await response.Content.ReadAsStreamAsync(ct);
                 await using var target = File.Create(archivePath);
@@ -432,15 +455,19 @@ public static class AppUpdateService
             {
                 var downloaded = new FileInfo(archivePath).Length;
                 if (downloaded != release.AssetSize)
-                    return Fail(stagingDir, $"Downloaded size mismatch ({downloaded} != {release.AssetSize}).");
+                    return Fail(stagingDir, inPlacePayloadDir, $"Downloaded size mismatch ({downloaded} != {release.AssetSize}).");
             }
 
             if (!await VerifyArchiveAsync(release, archivePath, ct))
-                return Fail(stagingDir, "SHA-256 verification failed.");
+                return Fail(stagingDir, inPlacePayloadDir, "SHA-256 verification failed.");
 
-            var staged = await ExtractPackageAsync(archivePath, stagingDir, ct);
+            var payloadDir = inPlacePayloadDir ?? Path.Combine(stagingDir, "payload");
+            if (Directory.Exists(payloadDir))
+                Directory.Delete(payloadDir, recursive: true);
+
+            var staged = await ExtractPackageToDirectoryAsync(archivePath, payloadDir, ct);
             if (staged is null)
-                return Fail(stagingDir, "The archive did not contain ShadowsocksGoGui.exe.");
+                return Fail(stagingDir, inPlacePayloadDir, "The archive did not contain ShadowsocksGoGui.exe.");
 
             try
             {
@@ -449,6 +476,8 @@ public static class AppUpdateService
             catch
             {
             }
+            if (inPlacePayloadDir is not null)
+                TryDeleteDirectory(stagingDir);
 
             return new AppUpdateResult
             {
@@ -460,12 +489,14 @@ public static class AppUpdateService
         catch (OperationCanceledException)
         {
             TryDeleteDirectory(stagingDir);
+            if (inPlacePayloadDir is not null)
+                TryDeleteDirectory(inPlacePayloadDir);
             throw;
         }
         catch (Exception ex)
         {
             Diag.Exception("AppUpdateService.Download", ex);
-            return Fail(stagingDir, ex.Message);
+            return Fail(stagingDir, inPlacePayloadDir, ex.Message);
         }
     }
 
@@ -496,9 +527,28 @@ public static class AppUpdateService
             return false;
         }
 
-        var stagingDir = string.Equals(Path.GetFileName(payloadDir), "payload", StringComparison.OrdinalIgnoreCase)
-            ? Path.GetDirectoryName(payloadDir) ?? payloadDir
-            : payloadDir;
+        string stagingDir;
+        var createdTempStaging = false;
+        if (string.Equals(Path.GetFileName(payloadDir), "payload", StringComparison.OrdinalIgnoreCase) &&
+            Path.GetDirectoryName(payloadDir) is { Length: > 0 } parentStaging)
+        {
+            stagingDir = parentStaging;
+        }
+        else
+        {
+            stagingDir = Path.Combine(Path.GetTempPath(), "ShadowsocksGoGui-update", Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(stagingDir);
+                AppPaths.RestrictDirectory(stagingDir);
+                createdTempStaging = true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
 
         var scriptPath = Path.Combine(stagingDir, "apply-update.ps1");
         try
@@ -507,6 +557,8 @@ public static class AppUpdateService
         }
         catch (Exception ex)
         {
+            if (createdTempStaging)
+                TryDeleteDirectory(stagingDir);
             error = ex.Message;
             return false;
         }
@@ -544,6 +596,8 @@ public static class AppUpdateService
             using var process = Process.Start(psi);
             if (process is null)
             {
+                if (createdTempStaging)
+                    TryDeleteDirectory(stagingDir);
                 error = "Failed to start the update helper.";
                 return false;
             }
@@ -551,6 +605,8 @@ public static class AppUpdateService
         }
         catch (Exception ex)
         {
+            if (createdTempStaging)
+                TryDeleteDirectory(stagingDir);
             error = ex.Message;
             return false;
         }
@@ -797,83 +853,131 @@ public static class AppUpdateService
         }
     }
 
-    internal static async Task<string?> ExtractPackageAsync(string archivePath, string stagingDir, CancellationToken ct)
+    private static bool IsZipAsset(string? assetName, string? assetUrl) =>
+        (assetName?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ?? false) ||
+        (assetUrl?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ?? false);
+
+    internal static Task<string?> ExtractPackageAsync(string archivePath, string stagingDir, CancellationToken ct) =>
+        ExtractPackageToDirectoryAsync(archivePath, Path.Combine(stagingDir, "payload"), ct);
+
+    internal static async Task<string?> ExtractPackageToDirectoryAsync(string archivePath, string payloadDir, CancellationToken ct)
     {
-        var tarPath = Path.Combine(stagingDir, "app.tar");
-        var payloadDir = Path.Combine(stagingDir, "payload");
         Directory.CreateDirectory(payloadDir);
         var payloadRootWithSep = Path.GetFullPath(payloadDir) + Path.DirectorySeparatorChar;
 
-        try
+        if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            return await ExtractZipPackageAsync(archivePath, payloadDir, payloadRootWithSep, ct);
+
+        return await ExtractTarZstPackageAsync(archivePath, payloadDir, payloadRootWithSep, ct);
+    }
+
+    private static async Task<string?> ExtractZipPackageAsync(
+        string archivePath, string payloadDir, string payloadRootWithSep, CancellationToken ct)
+    {
+        string? stagedExe = null;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var fileCount = 0;
+        long totalExtractedBytes = 0;
+
+        await using var fileStream = File.OpenRead(archivePath);
+        using var archive = new ZipArchive(fileStream, ZipArchiveMode.Read, leaveOpen: false);
+
+        foreach (var entry in archive.Entries)
         {
-            await using (var compressed = File.OpenRead(archivePath))
-            await using (var decompressor = new DecompressionStream(compressed))
-            await using (var tarStream = File.Create(tarPath))
+            // Skip directory entries (trailing slash, empty name).
+            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+                continue;
+
+            // Reject Unix symlinks stored in ZIP external attributes (S_IFLNK = 0xA000).
+            var unixMode = (entry.ExternalAttributes >> 16) & 0xF000;
+            if (unixMode == 0xA000)
+                throw new InvalidDataException($"Archive contains unsupported symbolic link '{entry.FullName}'.");
+
+            if (!TryNormalizeFlatPackageFileName(entry.FullName, out var fileName))
+                throw new InvalidDataException($"Archive contains an unsafe or unsupported entry name '{entry.FullName}'.");
+
+            if (!seen.Add(fileName))
+                throw new InvalidDataException($"Archive contains a duplicate entry '{fileName}'.");
+
+            fileCount++;
+            if (fileCount > MaxExtractedFileCount)
+                throw new InvalidDataException($"Archive exceeds the {MaxExtractedFileCount}-file limit.");
+
+            var destPath = Path.GetFullPath(Path.Combine(payloadDir, fileName));
+            if (!destPath.StartsWith(payloadRootWithSep, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Archive entry '{entry.FullName}' escapes the staging directory.");
+
+            var remainingTotal = MaxExtractedTotalBytes - totalExtractedBytes;
+            if (remainingTotal <= 0)
+                throw new InvalidDataException($"Archive exceeds the {AtomicFile.FormatByteLimit(MaxExtractedTotalBytes)} total limit.");
+
+            var limit = Math.Min(MaxExtractedFileBytes, remainingTotal);
+            await using var entryStream = entry.Open();
+            await using (var output = File.Create(destPath))
             {
-                // A few KB of zstd can expand into gigabytes; never trust the expanded size.
-                await AtomicFile.CopyAsync(decompressor, tarStream, MaxArchiveBytes, ct);
+                totalExtractedBytes += await AtomicFile.CopyAsync(entryStream, output, limit, ct);
             }
 
-            string? stagedExe = null;
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var fileCount = 0;
-            long totalExtractedBytes = 0;
-
-            await using (var tar = File.OpenRead(tarPath))
-            using (var reader = new TarReader(tar))
-            {
-                TarEntry? entry;
-                while ((entry = await reader.GetNextEntryAsync(copyData: false, ct)) is not null)
-                {
-                    if (entry.EntryType is TarEntryType.Directory or TarEntryType.GlobalExtendedAttributes)
-                        continue;
-
-                    if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
-                        throw new InvalidDataException($"Archive contains unsupported entry '{entry.Name}' ({entry.EntryType}).");
-
-                    if (!TryNormalizeFlatPackageFileName(entry.Name, out var fileName))
-                        throw new InvalidDataException($"Archive contains an unsafe or unsupported entry name '{entry.Name}'.");
-
-                    if (!seen.Add(fileName))
-                        throw new InvalidDataException($"Archive contains a duplicate entry '{fileName}'.");
-
-                    fileCount++;
-                    if (fileCount > MaxExtractedFileCount)
-                        throw new InvalidDataException($"Archive exceeds the {MaxExtractedFileCount}-file limit.");
-
-                    var destPath = Path.GetFullPath(Path.Combine(payloadDir, fileName));
-                    if (!destPath.StartsWith(payloadRootWithSep, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException($"Archive entry '{entry.Name}' escapes the staging directory.");
-
-                    var remainingTotal = MaxExtractedTotalBytes - totalExtractedBytes;
-                    if (remainingTotal <= 0)
-                        throw new InvalidDataException($"Archive exceeds the {AtomicFile.FormatByteLimit(MaxExtractedTotalBytes)} total limit.");
-
-                    var limit = Math.Min(MaxExtractedFileBytes, remainingTotal);
-                    await using (var output = File.Create(destPath))
-                    {
-                        if (entry.DataStream is not null)
-                            totalExtractedBytes += await AtomicFile.CopyAsync(entry.DataStream, output, limit, ct);
-                    }
-
-                    if (string.Equals(fileName, ExpectedExeName, StringComparison.OrdinalIgnoreCase))
-                        stagedExe = destPath;
-                }
-            }
-
-            return stagedExe is { Length: > 0 } && new FileInfo(stagedExe).Length > 0 ? stagedExe : null;
+            if (string.Equals(fileName, ExpectedExeName, StringComparison.OrdinalIgnoreCase))
+                stagedExe = destPath;
         }
-        finally
+
+        return stagedExe is { Length: > 0 } && new FileInfo(stagedExe).Length > 0 ? stagedExe : null;
+    }
+
+    private static async Task<string?> ExtractTarZstPackageAsync(
+        string archivePath, string payloadDir, string payloadRootWithSep, CancellationToken ct)
+    {
+        string? stagedExe = null;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var fileCount = 0;
+        long totalExtractedBytes = 0;
+
+        // Stream zstd decompression directly into TarReader with a hard read cap (no intermediate app.tar on disk).
+        await using var compressed = File.OpenRead(archivePath);
+        await using var decompressor = new DecompressionStream(compressed);
+        await using var bounded = new BoundedReadStream(decompressor, MaxArchiveBytes, leaveOpen: true);
+        using var reader = new TarReader(bounded);
+
+        TarEntry? entry;
+        while ((entry = await reader.GetNextEntryAsync(copyData: false, ct)) is not null)
         {
-            try
+            if (entry.EntryType is TarEntryType.Directory or TarEntryType.GlobalExtendedAttributes)
+                continue;
+
+            if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
+                throw new InvalidDataException($"Archive contains unsupported entry '{entry.Name}' ({entry.EntryType}).");
+
+            if (!TryNormalizeFlatPackageFileName(entry.Name, out var fileName))
+                throw new InvalidDataException($"Archive contains an unsafe or unsupported entry name '{entry.Name}'.");
+
+            if (!seen.Add(fileName))
+                throw new InvalidDataException($"Archive contains a duplicate entry '{fileName}'.");
+
+            fileCount++;
+            if (fileCount > MaxExtractedFileCount)
+                throw new InvalidDataException($"Archive exceeds the {MaxExtractedFileCount}-file limit.");
+
+            var destPath = Path.GetFullPath(Path.Combine(payloadDir, fileName));
+            if (!destPath.StartsWith(payloadRootWithSep, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Archive entry '{entry.Name}' escapes the staging directory.");
+
+            var remainingTotal = MaxExtractedTotalBytes - totalExtractedBytes;
+            if (remainingTotal <= 0)
+                throw new InvalidDataException($"Archive exceeds the {AtomicFile.FormatByteLimit(MaxExtractedTotalBytes)} total limit.");
+
+            var limit = Math.Min(MaxExtractedFileBytes, remainingTotal);
+            await using (var output = File.Create(destPath))
             {
-                if (File.Exists(tarPath))
-                    File.Delete(tarPath);
+                if (entry.DataStream is not null)
+                    totalExtractedBytes += await AtomicFile.CopyAsync(entry.DataStream, output, limit, ct);
             }
-            catch
-            {
-            }
+
+            if (string.Equals(fileName, ExpectedExeName, StringComparison.OrdinalIgnoreCase))
+                stagedExe = destPath;
         }
+
+        return stagedExe is { Length: > 0 } && new FileInfo(stagedExe).Length > 0 ? stagedExe : null;
     }
 
     internal static bool TryNormalizeFlatPackageFileName(string? entryName, out string fileName)
@@ -918,9 +1022,11 @@ public static class AppUpdateService
         return true;
     }
 
-    private static AppUpdateResult Fail(string stagingDir, string message)
+    private static AppUpdateResult Fail(string stagingDir, string? extraDir, string message)
     {
         TryDeleteDirectory(stagingDir);
+        if (extraDir is not null)
+            TryDeleteDirectory(extraDir);
         return new AppUpdateResult { Ok = false, Message = message };
     }
 
@@ -1027,6 +1133,7 @@ $ExpectedExe = [System.IO.Path]::GetFileName($Target)
 $BackupDir = Join-Path $TargetDir 'ShadowsocksGoGui.old'
 $LegacyBackup = "$Target.old"
 $SwapDir = Join-Path $TargetDir 'ShadowsocksGoGui.new'
+$inPlaceSwap = ([System.IO.Path]::GetFullPath($PayloadDir).TrimEnd('\', '/') -ieq [System.IO.Path]::GetFullPath($SwapDir).TrimEnd('\', '/'))
 $replaced = $false
 $succeeded = $false
 
@@ -1048,13 +1155,17 @@ try {
         throw "Staged payload is missing $ExpectedExe."
     }
 
-    Write-UpdateLog "staging $($payloadFiles.Count) file(s) next to target"
-    if (Test-Path -LiteralPath $SwapDir) {
-        Remove-Item -LiteralPath $SwapDir -Recurse -Force
-    }
-    [System.IO.Directory]::CreateDirectory($SwapDir) | Out-Null
-    foreach ($file in $payloadFiles) {
-        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $SwapDir $file.Name) -Force
+    if ($inPlaceSwap) {
+        Write-UpdateLog "using $($payloadFiles.Count) pre-staged file(s) in $SwapDir"
+    } else {
+        Write-UpdateLog "staging $($payloadFiles.Count) file(s) next to target"
+        if (Test-Path -LiteralPath $SwapDir) {
+            Remove-Item -LiteralPath $SwapDir -Recurse -Force
+        }
+        [System.IO.Directory]::CreateDirectory($SwapDir) | Out-Null
+        foreach ($file in $payloadFiles) {
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $SwapDir $file.Name) -Force
+        }
     }
 
     for ($i = 0; $i -lt 30; $i++) {
@@ -1140,7 +1251,7 @@ try {
 } finally {
     Start-Sleep -Milliseconds 1200
     try { if (Test-Path -LiteralPath $SwapDir) { Remove-Item -LiteralPath $SwapDir -Recurse -Force -ErrorAction SilentlyContinue } } catch { }
-    try { if (Test-Path -LiteralPath $PayloadDir) { Remove-Item -LiteralPath $PayloadDir -Recurse -Force -ErrorAction SilentlyContinue } } catch { }
+    try { if (-not $inPlaceSwap -and (Test-Path -LiteralPath $PayloadDir)) { Remove-Item -LiteralPath $PayloadDir -Recurse -Force -ErrorAction SilentlyContinue } } catch { }
     try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
     if ($succeeded) {
         try { Remove-Item -LiteralPath $LogPath -Force -ErrorAction SilentlyContinue } catch { }

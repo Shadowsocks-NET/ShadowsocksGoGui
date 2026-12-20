@@ -1017,7 +1017,6 @@ public sealed class CoreService : IDisposable
         Directory.CreateDirectory(tempDir);
         AppPaths.RestrictDirectory(tempDir);
         var archivePath = Path.Combine(tempDir, "core.tar.zst");
-        var tarPath = Path.Combine(tempDir, "core.tar");
 
         try
         {
@@ -1036,17 +1035,11 @@ public sealed class CoreService : IDisposable
             if (!verified)
                 return (false, verifyError);
 
+            string? coreEntry = null;
             await using (var compressed = File.OpenRead(archivePath))
             await using (var decompressor = new DecompressionStream(compressed))
-            await using (var tarStream = File.Create(tarPath))
-            {
-                // Guards against a decompression bomb: a few KB of zstd can expand to gigabytes.
-                await AtomicFile.CopyAsync(decompressor, tarStream, MaxArchiveBytes, ct);
-            }
-
-            string? coreEntry = null;
-            await using (var tar = File.OpenRead(tarPath))
-            using (var reader = new TarReader(tar))
+            await using (var bounded = new BoundedReadStream(decompressor, MaxArchiveBytes, leaveOpen: true))
+            using (var reader = new TarReader(bounded))
             {
                 TarEntry? entry;
                 while ((entry = await reader.GetNextEntryAsync(copyData: false, ct)) is not null)
