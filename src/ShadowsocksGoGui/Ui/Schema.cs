@@ -10,6 +10,7 @@ public enum FieldKind
     Text,
     MultilineText,
     Integer,
+    Mtu,
     Bool,
     Choice,
     Duration,
@@ -99,7 +100,7 @@ public static class Schema
                 {
                     F("name"),
                     Choice("protocol", Protocols.ServerProtocols, "serverProtocol", false),
-                    new FieldSpec { Prop = "mtu", Kind = FieldKind.Integer, Min = 0, Max = 65535 },
+                    new FieldSpec { Prop = "mtu", Kind = FieldKind.Mtu, Min = 0, Max = 65535 },
                 },
             },
             new GroupSpec
@@ -193,7 +194,7 @@ public static class Schema
                     F("name"),
                     Choice("protocol", Protocols.ClientProtocols, "clientProtocol", false),
                     Choice("network", NetworksIp, "clientNetwork"),
-                    new FieldSpec { Prop = "mtu", Kind = FieldKind.Integer, Min = 0, Max = 65535 },
+                    new FieldSpec { Prop = "mtu", Kind = FieldKind.Mtu, Min = 0, Max = 65535 },
                 },
             },
             new GroupSpec
@@ -649,7 +650,7 @@ public static class Schema
                     new FieldSpec { Prop = "fromPorts", Kind = FieldKind.PortList },
                     F("fromPortRanges"),
                     new FieldSpec { Prop = "fromPrefixes", Kind = FieldKind.PrefixList },
-                    new FieldSpec { Prop = "fromPrefixSets", Kind = FieldKind.StringList, OptionsSource = "declaredPrefixSets" },
+                    new FieldSpec { Prop = "fromPrefixSets", Kind = FieldKind.StringList, OptionsSource = "libraryPrefixSets" },
                     new FieldSpec { Prop = "fromGeoIpCountries", Kind = FieldKind.StringList },
                 },
             },
@@ -663,7 +664,7 @@ public static class Schema
                     new FieldSpec { Prop = "toDomains", Kind = FieldKind.StringList },
                     new FieldSpec { Prop = "toDomainSets", Kind = FieldKind.StringList, OptionsSource = "libraryDomainSets" },
                     new FieldSpec { Prop = "toPrefixes", Kind = FieldKind.PrefixList },
-                    new FieldSpec { Prop = "toPrefixSets", Kind = FieldKind.StringList, OptionsSource = "declaredPrefixSets" },
+                    new FieldSpec { Prop = "toPrefixSets", Kind = FieldKind.StringList, OptionsSource = "libraryPrefixSets" },
                     new FieldSpec { Prop = "toGeoIpCountries", Kind = FieldKind.StringList },
                 },
             },
@@ -674,7 +675,7 @@ public static class Schema
                 Fields = new[]
                 {
                     new FieldSpec { Prop = "toMatchedDomainExpectedPrefixes", Kind = FieldKind.PrefixList },
-                    new FieldSpec { Prop = "toMatchedDomainExpectedPrefixSets", Kind = FieldKind.StringList, OptionsSource = "declaredPrefixSets" },
+                    new FieldSpec { Prop = "toMatchedDomainExpectedPrefixSets", Kind = FieldKind.StringList, OptionsSource = "libraryPrefixSets" },
                     new FieldSpec { Prop = "toMatchedDomainExpectedGeoIpCountries", Kind = FieldKind.StringList },
                 },
             },

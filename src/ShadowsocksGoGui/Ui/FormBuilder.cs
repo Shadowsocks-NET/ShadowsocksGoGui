@@ -387,6 +387,7 @@ public sealed class FormBuilder
             FieldKind.Path => BuildPath(model, property, spec, folder: false),
             FieldKind.Folder => BuildPath(model, property, spec, folder: true),
             FieldKind.Integer => BuildInteger(model, property, spec),
+            FieldKind.Mtu => BuildMtu(model, property, spec),
             FieldKind.Bool => BuildBool(model, property),
             FieldKind.Choice => BuildChoice(model, property, spec),
             FieldKind.Duration => BuildDuration(model, property),
@@ -589,6 +590,137 @@ public sealed class FormBuilder
 
     private static string FormatNumber(object? value) => value?.ToString() ?? "0";
 
+    internal static readonly int[] MtuPresets = [0, 1500, 1492, 1480, 1452, 1440, 1420, 1400, 1280];
+
+    private Control BuildMtu(CfgObject model, PropertyInfo property, FieldSpec spec)
+    {
+        var combo = new ComboBox
+        {
+            Classes = { "field" },
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var items = new List<ComboBoxItem>(MtuPresets.Length + 1);
+        foreach (var preset in MtuPresets)
+        {
+            items.Add(new ComboBoxItem
+            {
+                Content = Loc.T($"choice.mtu.{preset}"),
+                Tag = preset,
+            });
+        }
+        var customItem = new ComboBoxItem
+        {
+            Content = Loc.T("choice.mtu.custom"),
+            Tag = null,
+        };
+        items.Add(customItem);
+        combo.ItemsSource = items;
+
+        var customBox = new TextBox
+        {
+            Classes = { "field" },
+            PlaceholderText = "1492",
+            IsVisible = false,
+        };
+
+        var updating = false;
+        int CurrentValue() => property.GetValue(model) is int v ? v : 0;
+
+        void SyncFromModel(bool keepCustomOpen = false)
+        {
+            var current = CurrentValue();
+            var matched = items.FirstOrDefault(i => i.Tag is int p && p == current);
+            updating = true;
+            if (keepCustomOpen)
+            {
+                combo.SelectedItem = customItem;
+                customBox.IsVisible = true;
+            }
+            else if (matched is not null)
+            {
+                combo.SelectedItem = matched;
+                customBox.IsVisible = false;
+                ClearError(customBox);
+            }
+            else
+            {
+                combo.SelectedItem = customItem;
+                customBox.IsVisible = true;
+            }
+            if (!customBox.IsFocused)
+                customBox.Text = current.ToString(CultureInfo.InvariantCulture);
+            updating = false;
+        }
+
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (updating)
+                return;
+            if (combo.SelectedItem is not ComboBoxItem item)
+                return;
+            if (item.Tag is int preset)
+            {
+                customBox.IsVisible = false;
+                ClearError(customBox);
+                if (CurrentValue() != preset)
+                    property.SetValue(model, preset);
+            }
+            else
+            {
+                updating = true;
+                customBox.Text = CurrentValue().ToString(CultureInfo.InvariantCulture);
+                customBox.IsVisible = true;
+                updating = false;
+                customBox.Focus();
+                customBox.SelectAll();
+            }
+        };
+
+        customBox.TextChanged += (_, _) =>
+        {
+            if (updating)
+                return;
+            var text = (customBox.Text ?? "").Trim();
+            if (text.Length == 0)
+            {
+                ClearError(customBox);
+                if (CurrentValue() != 0)
+                    property.SetValue(model, 0);
+                return;
+            }
+            if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var v) ||
+                v < spec.Min || v > spec.Max)
+            {
+                MarkError(customBox);
+                return;
+            }
+            ClearError(customBox);
+            if (CurrentValue() != v)
+                property.SetValue(model, v);
+        };
+
+        customBox.LostFocus += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(customBox.Text))
+            {
+                updating = true;
+                customBox.Text = CurrentValue().ToString(CultureInfo.InvariantCulture);
+                updating = false;
+            }
+            SyncFromModel();
+        };
+
+        SubscribePropertyChanged(combo, model, (_, e) =>
+        {
+            if (e.PropertyName != property.Name)
+                return;
+            SyncFromModel(keepCustomOpen: customBox.IsFocused);
+        });
+
+        SyncFromModel();
+        return UiKit.Stack(6, combo, customBox);
+    }
+
     private Control BuildBool(CfgObject model, PropertyInfo property)
     {
         var check = new CheckBox
@@ -657,7 +789,7 @@ public sealed class FormBuilder
     }
 
     private static readonly Regex GoDurationPattern = new(
-        @"^(?:\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h))+$|^0$",
+        @"^(?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|s|m|h))+$|^0$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static bool IsGoDuration(string text) => GoDurationPattern.IsMatch(text);
@@ -830,6 +962,8 @@ public sealed class FormBuilder
             PlaceholderText = "…",
         };
         var updating = false;
+        List<string>? lastValues = null;
+        string? lastCurrent = null;
 
         void Reload()
         {
@@ -851,6 +985,15 @@ public sealed class FormBuilder
             }
             if (current.Length > 0 && !values.Contains(current))
                 values.Add(current);
+
+            if (lastValues is not null &&
+                string.Equals(lastCurrent, current, StringComparison.Ordinal) &&
+                lastValues.SequenceEqual(values, StringComparer.Ordinal))
+            {
+                return;
+            }
+            lastValues = values;
+            lastCurrent = current;
 
             var items = values.Select(v => new ComboBoxItem
             {
@@ -1022,6 +1165,30 @@ public sealed class FormBuilder
         else
         {
             inputRow.Children.Add(input);
+            if (spec.OptionsSource == "files")
+            {
+                var browse = new Button { Content = Loc.T("ui.browseFile"), Classes = { "ghost" } };
+                browse.Click += async (_, _) =>
+                {
+                    var top = TopLevel.GetTopLevel(browse);
+                    if (top?.StorageProvider is null)
+                        return;
+                    try
+                    {
+                        var result = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                        {
+                            Title = Loc.T("ui.browseFile"),
+                            AllowMultiple = false,
+                        });
+                        if (result.Count > 0)
+                            input.Text = result[0].TryGetLocalPath() ?? result[0].Path.ToString();
+                    }
+                    catch
+                    {
+                    }
+                };
+                inputRow.Children.Add(browse);
+            }
         }
         inputRow.Children.Add(add);
 
@@ -1031,16 +1198,22 @@ public sealed class FormBuilder
         {
             if (picker is null)
                 return;
-            IEnumerable<string> raw = spec.OptionsSource == "libraryDomainSets"
-                ? ChoiceHub.Get("declaredDomainSets", Context)
+            IEnumerable<string> raw = spec.OptionsSource switch
+            {
+                "libraryDomainSets" => ChoiceHub.Get("declaredDomainSets", Context)
                     .Concat(ChoiceHub.Get("libraryDomainSets", Context))
-                    .Distinct(StringComparer.Ordinal)
-                : ChoiceHub.Get(spec.OptionsSource, Context);
+                    .Distinct(StringComparer.Ordinal),
+                "libraryPrefixSets" => ChoiceHub.Get("declaredPrefixSets", Context)
+                    .Concat(ChoiceHub.Get("libraryPrefixSets", Context))
+                    .Distinct(StringComparer.Ordinal),
+                _ => ChoiceHub.Get(spec.OptionsSource, Context),
+            };
             var values = raw
                 .Where(v => !list.Cast<object?>().Any(x => x?.ToString() == v))
                 .ToList();
             picker.ItemsSource = values.Select(v => new ComboBoxItem { Content = ChoiceHub.Display(v), Tag = v }).ToList();
             picker.SelectedIndex = values.Count > 0 ? 0 : -1;
+            add.IsEnabled = values.Count > 0;
         }
 
         void Rebuild()
@@ -1118,7 +1291,9 @@ public sealed class FormBuilder
                     return;
                 list.Add(value);
                 if (spec.OptionsSource == "libraryDomainSets")
-                    AutoDeclareDomainSet(value);
+                    AutoDeclareRuleSet("domain", value);
+                else if (spec.OptionsSource == "libraryPrefixSets")
+                    AutoDeclareRuleSet("prefix", value);
             }
 
             if (picker is null)
@@ -1157,19 +1332,34 @@ public sealed class FormBuilder
             _ => spec.OptionsSource == "files" ? "/path/to/ca.pem" : "example.com",
         };
 
-    private void AutoDeclareDomainSet(string name)
+    private void AutoDeclareRuleSet(string kind, string name) =>
+        AutoDeclareRuleSet(Context, kind, name);
+
+    internal static bool AutoDeclareRuleSet(ConfigFile? cfg, string kind, string name)
     {
-        var cfg = Context;
-        if (cfg is null || name.Length == 0)
-            return;
-        if (cfg.Router.DomainSets.Any(s => s.Name == name))
-            return;
-        var info = RuleSetService.Find("domain", name);
-        if (info is null)
-            return;
-        cfg.Router.DomainSets.Add(new DomainSetConfig { Name = name, Path = info.Path });
+        if (cfg is null || string.IsNullOrWhiteSpace(name))
+            return false;
+        if (kind == "domain")
+        {
+            if (cfg.Router.DomainSets.Any(s => s.Name == name))
+                return false;
+            var info = RuleSetService.Find("domain", name);
+            if (info is null)
+                return false;
+            cfg.Router.DomainSets.Add(new DomainSetConfig { Name = name, Path = info.Path });
+        }
+        else
+        {
+            if (cfg.Router.PrefixSets.Any(s => s.Name == name))
+                return false;
+            var info = RuleSetService.Find("prefix", name);
+            if (info is null)
+                return false;
+            cfg.Router.PrefixSets.Add(new PrefixSetConfig { Name = name, Path = info.Path });
+        }
         cfg.RaiseAnyChanged();
         ChoiceHub.Notify();
+        return true;
     }
 
     // -----------------------------------------------------------------------
@@ -1204,12 +1394,15 @@ public sealed class FormBuilder
 
         var isNotifying = list is INotifyCollectionChanged;
         var suppressCollectionRebuild = false;
+        var expanded = new HashSet<CfgObject>(ReferenceEqualityComparer.Instance);
 
         void Rebuild()
         {
             itemsHost.Children.Clear();
+            var live = new HashSet<CfgObject>(ReferenceEqualityComparer.Instance);
             if (list.Count == 0)
             {
+                expanded.Clear();
                 itemsHost.Children.Add(UiKit.Empty("ui.emptyList"));
                 return;
             }
@@ -1218,13 +1411,15 @@ public sealed class FormBuilder
                 var item = list[i] as CfgObject;
                 if (item is null)
                     continue;
+                live.Add(item);
                 var itemSpecKey = spec.ObjectType ?? item.GetType().Name;
                 var itemSpec = Schema.ForKey(itemSpecKey);
                 var itemPath = string.IsNullOrEmpty(basePath) ? "" : $"{basePath}[{i.ToString(CultureInfo.InvariantCulture)}]";
                 var card = BuildItemCard(model, list, item, itemSpec, i, depth, itemPath, Rebuild, isNotifying,
-                    suppress => suppressCollectionRebuild = suppress);
+                    suppress => suppressCollectionRebuild = suppress, expanded);
                 itemsHost.Children.Add(card);
             }
+            expanded.IntersectWith(live);
         }
 
         void AddItem()
@@ -1233,6 +1428,7 @@ public sealed class FormBuilder
                 return;
             var item = spec.Factory();
             ApplyDefaults(item, list);
+            expanded.Add(item);
             list.Add(item);
             model.RaiseAnyChanged();
             if (!isNotifying)
@@ -1266,7 +1462,8 @@ public sealed class FormBuilder
         string itemPath,
         Action rebuild,
         bool isNotifying,
-        Action<bool> setSuppress)
+        Action<bool> setSuppress,
+        HashSet<CfgObject> expanded)
     {
         var title = UiKit.Text(ItemTitle(item, index), null, size: 13);
         title.FontWeight = FontWeight.SemiBold;
@@ -1302,6 +1499,7 @@ public sealed class FormBuilder
                     if (!await Dialogs.ConfirmAsync(win, Loc.T("ui.confirmDeleteTitle"), Loc.T("ui.removeItem")))
                         return;
                 }
+                expanded.Remove(item);
                 list.Remove(item);
                 owner.RaiseAnyChanged();
                 if (!isNotifying)
@@ -1332,28 +1530,43 @@ public sealed class FormBuilder
             HorizontalAlignment = HorizontalAlignment.Left,
         };
         var built = false;
-        toggle.Click += (_, _) =>
+        void EnsureDetailsBuilt()
         {
-            if (!built)
+            if (built)
+                return;
+            try
             {
-                try
+                detailsHost.Children.Add(new Border
                 {
-                    detailsHost.Children.Add(new Border
-                    {
-                        Padding = new Thickness(0, 6, 0, 0),
-                        Child = BuildGroups(item, spec, depth + 1, itemPath),
-                    });
-                }
-                catch (Exception ex)
-                {
-                    Diag.Exception("Expand item", ex);
-                    detailsHost.Children.Add(UiKit.Text(ex.Message, "caption", wrap: true));
-                }
-                built = true;
+                    Padding = new Thickness(0, 6, 0, 0),
+                    Child = BuildGroups(item, spec, depth + 1, itemPath),
+                });
             }
-            detailsHost.IsVisible = !detailsHost.IsVisible;
-            toggle.Content = Loc.T(detailsHost.IsVisible ? "ui.collapseItem" : "ui.editItem");
-        };
+            catch (Exception ex)
+            {
+                Diag.Exception("Expand item", ex);
+                detailsHost.Children.Add(UiKit.Text(ex.Message, "caption", wrap: true));
+            }
+            built = true;
+        }
+        void SetExpanded(bool open)
+        {
+            if (open)
+            {
+                EnsureDetailsBuilt();
+                expanded.Add(item);
+            }
+            else
+            {
+                expanded.Remove(item);
+            }
+            detailsHost.IsVisible = open;
+            toggle.Content = Loc.T(open ? "ui.collapseItem" : "ui.editItem");
+        }
+        toggle.Click += (_, _) => SetExpanded(!detailsHost.IsVisible);
+        if (expanded.Contains(item))
+            SetExpanded(true);
+
         var content = new StackPanel { Spacing = 8 };
         content.Children.Add(head);
         content.Children.Add(UiKit.Separator());
@@ -1370,13 +1583,16 @@ public sealed class FormBuilder
             BorderBrush = new SolidColorBrush(UiKit.BorderColor),
             BorderThickness = new Thickness(1),
         };
-        SubscribePropertyChanged(border, item, (_, _) =>
+        void RefreshHeader()
         {
             title.Text = ItemTitle(item, index);
             var sub = ItemSubtitle(item);
             subtitle.Text = sub;
             subtitle.IsVisible = sub.Length > 0;
-        });
+        }
+        SubscribePropertyChanged(border, item, (_, _) => RefreshHeader());
+        if (item is ServerConfig or ClientGroupConfig)
+            SubscribeChoiceHub(border, (_, _) => RefreshHeader());
         SubscribeRestartDiff(border, () =>
         {
             var modified = IsPathModified(itemPath);
@@ -1434,10 +1650,10 @@ public sealed class FormBuilder
         return value;
     }
 
-    private static string ItemSubtitle(CfgObject item) => item switch
+    internal static string ItemSubtitle(CfgObject item) => item switch
     {
-        ServerConfig s => s.Protocol + (s.TcpListeners.Count > 0 ? " · " + s.TcpListeners[0].Address : ""),
-        ClientConfig c => c.Protocol + (c.Endpoint.Length > 0 ? " · " + c.Endpoint : ""),
+        ServerConfig s => FormatProtocolAddress(s.Protocol, FirstServerAddress(s)),
+        ClientConfig c => FormatProtocolAddress(c.Protocol, FirstClientAddress(c)),
         TcpListenerConfig l => l.Network + " " + l.Address,
         UdpListenerConfig l => l.Network + " " + l.Address,
         UnixListenerConfig l => l.Network + " " + l.Address,
@@ -1447,6 +1663,29 @@ public sealed class FormBuilder
         ClientGroupConfig g => $"TCP {g.Tcp.Clients.Count} · UDP {g.Udp.Clients.Count}",
         _ => "",
     };
+
+    private static string FormatProtocolAddress(string protocol, string address) =>
+        address.Length > 0 ? $"{protocol} · {address}" : protocol;
+
+    private static string FirstServerAddress(ServerConfig s)
+    {
+        if (s.TcpListeners.Count > 0 && s.TcpListeners[0].Address.Length > 0)
+            return s.TcpListeners[0].Address;
+        if (s.UdpListeners.Count > 0 && s.UdpListeners[0].Address.Length > 0)
+            return s.UdpListeners[0].Address;
+        if (s.UnixListeners.Count > 0 && s.UnixListeners[0].Address.Length > 0)
+            return s.UnixListeners[0].Address;
+        return s.Listen;
+    }
+
+    private static string FirstClientAddress(ClientConfig c)
+    {
+        if (c.Endpoint.Length > 0)
+            return c.Endpoint;
+        if (c.TcpAddress.Length > 0)
+            return c.TcpAddress;
+        return c.UdpAddress;
+    }
 
     private void ApplyDefaults(CfgObject item, IList siblings)
     {
@@ -1478,7 +1717,7 @@ public sealed class FormBuilder
                     c.Endpoint = "127.0.0.1:8388";
                 c.EnableTcp = true;
                 c.EnableUdp = true;
-                c.Mtu = 1500;
+                c.Mtu = 1492;
                 if (Protocols.IsSs2022(c.Protocol) && c.Psk.Length == 0)
                     c.Psk = PskUtil.Generate(c.Protocol);
                 break;

@@ -1,8 +1,10 @@
 using System;
 using System.IO;
 using System.Linq;
+using ShadowsocksGoGui.Localization;
 using ShadowsocksGoGui.Models;
 using ShadowsocksGoGui.Services;
+using ShadowsocksGoGui.Ui;
 using Xunit;
 
 namespace ShadowsocksGoGui.Tests;
@@ -152,6 +154,120 @@ public class ValidationAndStoreTests
         {
             AppPaths.UseDataRootForTests(null);
             try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void AppHost_RenameProfile_UpdatesRunningProfileName()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ssgui-rename-running-" + Guid.NewGuid().ToString("N"));
+        AppPaths.UseDataRootForTests(root);
+        try
+        {
+            var created = ProfileStore.Create("alpha", ProfileTemplate.Socks5Proxy);
+            AppHost.SelectProfile(created, force: true, saveCurrent: false);
+            AppHost.RecordRunningConfigSnapshot(created, AppHost.CurrentConfig);
+
+            var renamed = AppHost.RenameProfile(created, "beta");
+
+            Assert.Equal("beta", renamed);
+            Assert.Equal("beta", AppHost.CurrentProfileName);
+            Assert.Equal("beta", AppHost.RunningProfileName);
+        }
+        finally
+        {
+            AppHost.ClearRestartNeeded();
+            AppHost.SelectProfile(null, force: true, saveCurrent: false);
+            AppPaths.UseDataRootForTests(null);
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void FormBuilder_AutoDeclareRuleSet_DeclaresDomainAndPrefixSetsOnce()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ssgui-ruleset-autodeclare-" + Guid.NewGuid().ToString("N"));
+        AppPaths.UseDataRootForTests(root);
+        try
+        {
+            var domain = RuleSetService.CreateEmpty("domain", "my-domains");
+            var prefix = RuleSetService.CreateEmpty("prefix", "my-prefixes");
+            var cfg = new ConfigFile();
+
+            Assert.True(FormBuilder.AutoDeclareRuleSet(cfg, "domain", domain.Name));
+            Assert.False(FormBuilder.AutoDeclareRuleSet(cfg, "domain", domain.Name));
+            Assert.True(FormBuilder.AutoDeclareRuleSet(cfg, "prefix", prefix.Name));
+            Assert.False(FormBuilder.AutoDeclareRuleSet(cfg, "prefix", prefix.Name));
+
+            var d = Assert.Single(cfg.Router.DomainSets);
+            Assert.Equal(domain.Name, d.Name);
+            Assert.Equal(domain.Path, d.Path);
+
+            var p = Assert.Single(cfg.Router.PrefixSets);
+            Assert.Equal(prefix.Name, p.Name);
+            Assert.Equal(prefix.Path, p.Path);
+        }
+        finally
+        {
+            AppPaths.UseDataRootForTests(null);
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void FormBuilder_ItemSubtitle_FallsBackAcrossListenerAndClientAddresses()
+    {
+        var udpServer = new ServerConfig
+        {
+            Protocol = "socks5",
+            UdpListeners = { new UdpListenerConfig { Address = "127.0.0.1:1080" } },
+        };
+        Assert.Equal("socks5 · 127.0.0.1:1080", FormBuilder.ItemSubtitle(udpServer));
+
+        var unixServer = new ServerConfig
+        {
+            Protocol = "http",
+            UnixListeners = { new UnixListenerConfig { Address = "/tmp/ss.sock" } },
+        };
+        Assert.Equal("http · /tmp/ss.sock", FormBuilder.ItemSubtitle(unixServer));
+
+        var splitClient = new ClientConfig
+        {
+            Protocol = PskUtil.Aes128,
+            TcpAddress = "1.2.3.4:443",
+        };
+        Assert.Equal($"{PskUtil.Aes128} · 1.2.3.4:443", FormBuilder.ItemSubtitle(splitClient));
+    }
+
+    [Fact]
+    public void Schema_RoutePrefixSetFields_UseLibraryPrefixSetsAndDialogKeysExist()
+    {
+        var routeFields = Schema.Route.Groups.SelectMany(g => g.Fields).ToDictionary(f => f.Prop);
+        Assert.Equal("libraryDomainSets", routeFields["toDomainSets"].OptionsSource);
+        Assert.Equal("libraryPrefixSets", routeFields["fromPrefixSets"].OptionsSource);
+        Assert.Equal("libraryPrefixSets", routeFields["toPrefixSets"].OptionsSource);
+        Assert.Equal("libraryPrefixSets", routeFields["toMatchedDomainExpectedPrefixSets"].OptionsSource);
+
+        foreach (var key in new[] { "profiles.applyRaw", "dialog.nameRequired", "dialog.urlRequired" })
+        {
+            Assert.True(Strings.Ui.TryGetValue(key, out var tr), $"Missing localization key: {key}");
+            Assert.False(string.IsNullOrWhiteSpace(tr.Zh));
+            Assert.False(string.IsNullOrWhiteSpace(tr.En));
+        }
+
+        Assert.Equal(FieldKind.Mtu, Schema.Server.Groups.SelectMany(g => g.Fields).Single(f => f.Prop == "mtu").Kind);
+        Assert.Equal(FieldKind.Mtu, Schema.Client.Groups.SelectMany(g => g.Fields).Single(f => f.Prop == "mtu").Kind);
+        Assert.Equal(1492, new ServerConfig().Mtu);
+        Assert.Equal(1492, new ClientConfig().Mtu);
+        Assert.True(Strings.Fields.TryGetValue("choice.mtu.custom", out var customTr));
+        Assert.False(string.IsNullOrWhiteSpace(customTr.Zh));
+        Assert.False(string.IsNullOrWhiteSpace(customTr.En));
+        foreach (var preset in FormBuilder.MtuPresets)
+        {
+            var key = $"choice.mtu.{preset}";
+            Assert.True(Strings.Fields.TryGetValue(key, out var tr), $"Missing MTU preset key: {key}");
+            Assert.False(string.IsNullOrWhiteSpace(tr.Zh));
+            Assert.False(string.IsNullOrWhiteSpace(tr.En));
         }
     }
 }

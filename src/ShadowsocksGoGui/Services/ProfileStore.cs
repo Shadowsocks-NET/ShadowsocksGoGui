@@ -240,7 +240,7 @@ public static class ProfileStore
                     EnableTcp = true,
                     DialerTfo = true,
                     EnableUdp = true,
-                    Mtu = 1500,
+                    Mtu = 1492,
                 };
                 cfg.Clients.Add(client);
                 AddDirectClient(cfg);
@@ -256,7 +256,7 @@ public static class ProfileStore
                 {
                     Name = "ss-2022",
                     Protocol = PskUtil.Aes128,
-                    Mtu = 1500,
+                    Mtu = 1492,
                     Psk = PskUtil.Generate(PskUtil.Aes128),
                 };
                 server.TcpListeners.Add(new TcpListenerConfig { Network = "tcp", Address = ":20220", FastOpen = true });
@@ -276,7 +276,7 @@ public static class ProfileStore
         {
             Name = "socks5",
             Protocol = "socks5",
-            Mtu = 1500,
+            Mtu = 1492,
         };
         socksServer.TcpListeners.Add(new TcpListenerConfig { Network = "tcp", Address = "127.0.0.1:1080", FastOpen = true });
         socksServer.UdpListeners.Add(new UdpListenerConfig { Network = "udp", Address = "127.0.0.1:1080" });
@@ -292,7 +292,7 @@ public static class ProfileStore
             EnableTcp = true,
             DialerTfo = true,
             EnableUdp = true,
-            Mtu = 1500,
+            Mtu = 1492,
         });
     }
 }

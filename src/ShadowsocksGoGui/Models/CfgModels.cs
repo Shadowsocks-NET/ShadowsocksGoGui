@@ -206,7 +206,7 @@ public sealed class ServerConfig : CfgObject
     private ObservableCollection<TcpListenerConfig> _tcpListeners = new();
     private ObservableCollection<UdpListenerConfig> _udpListeners = new();
     private ObservableCollection<UnixListenerConfig> _unixListeners = new();
-    private int _mtu = 1500;
+    private int _mtu = 1492;
     private string _listen = "";
     private int _listenerFwmark;
     private int _listenerTrafficClass;
@@ -580,7 +580,7 @@ public sealed class ClientConfig : CfgObject
     private bool _enableUdp;
     private string _udpPathMtuDiscovery = "";
     private bool _allowFragmentation;
-    private int _mtu = 1500;
+    private int _mtu = 1492;
     private Socks5ClientConfig _socks5 = new();
     private HttpProxyClientConfig _http = new();
     private string _psk = "";

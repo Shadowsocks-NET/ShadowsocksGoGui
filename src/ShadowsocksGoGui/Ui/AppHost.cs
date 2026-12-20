@@ -26,6 +26,8 @@ public static class AppHost
     private static string? _runningProfileName;
     private static string? _runningConfigSnapshot;
 
+    internal static string? RunningProfileName => _runningProfileName;
+
     public static event EventHandler? ProfileChanged;
     public static event EventHandler? ProfilesChanged;
     public static event EventHandler? UiSettingsChanged;
@@ -318,6 +320,8 @@ public static class AppHost
         }
 
         var renamed = ProfileStore.Rename(oldName, newName);
+        if (string.Equals(_runningProfileName, oldName, StringComparison.Ordinal))
+            _runningProfileName = renamed;
         if (string.Equals(Settings.StartupProfile, oldName, StringComparison.Ordinal))
             Settings.StartupProfile = renamed;
         if (CurrentProfileName == oldName)

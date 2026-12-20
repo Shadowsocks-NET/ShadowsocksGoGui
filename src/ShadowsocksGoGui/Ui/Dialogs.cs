@@ -16,12 +16,13 @@ public static class Dialogs
     private static Window BuildWindow(string title, Control content, double width = 440, double height = 320, bool canResize = false)
     {
         var dark = UiKit.IsDark;
-        return new Window
+        var win = new Window
         {
             Title = title,
             Width = width,
-            Height = height,
             CanResize = canResize,
+            CanMinimize = false,
+            CanMaximize = canResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = new SolidColorBrush(dark ? Color.Parse("#191C22") : Colors.White),
             Content = new Border
@@ -30,6 +31,18 @@ public static class Dialogs
                 Child = content,
             },
         };
+        if (canResize)
+        {
+            win.Height = height;
+        }
+        else
+        {
+            win.SizeToContent = SizeToContent.Height;
+            win.MinWidth = width;
+            win.MaxWidth = width;
+            win.MaxHeight = 760;
+        }
+        return win;
     }
 
     private static StackPanel DialogBody(string title, string? subtitle, params Control[] rest)
@@ -43,9 +56,47 @@ public static class Dialogs
         return panel;
     }
 
+    private static TextBlock ErrorLabel()
+    {
+        var tb = UiKit.Text("", "caption", wrap: true);
+        tb.Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#DC2626"));
+        tb.IsVisible = false;
+        return tb;
+    }
+
+    private static void ShowFieldError(TextBox box, TextBlock error, string message)
+    {
+        FormBuilder.MarkError(box);
+        error.Text = message;
+        error.IsVisible = true;
+        box.Focus();
+    }
+
+    private static void BindClearError(TextBox box, TextBlock error)
+    {
+        box.TextChanged += (_, _) =>
+        {
+            if (!error.IsVisible)
+                return;
+            FormBuilder.ClearError(box);
+            error.Text = "";
+            error.IsVisible = false;
+        };
+    }
+
+    private static void FocusOnOpen(TextBox box, bool selectAll = false)
+    {
+        box.AttachedToVisualTree += (_, _) =>
+        {
+            box.Focus();
+            if (selectAll && !string.IsNullOrEmpty(box.Text))
+                box.SelectAll();
+        };
+    }
+
     private static StackPanel ButtonRow(Window win, Func<bool>? validate, Action onOk, string okKey = "ui.ok")
     {
-        var cancel = new Button { Content = Loc.T("ui.cancel"), IsCancel = true, MinWidth = 88 };
+        var cancel = new Button { Content = Loc.T("ui.cancel"), Classes = { "ghost" }, IsCancel = true, MinWidth = 88 };
         cancel.Click += (_, _) => win.Close();
         var ok = new Button { Content = Loc.T(okKey), Classes = { "primary" }, IsDefault = true, MinWidth = 96 };
         ok.Click += (_, _) =>
@@ -66,21 +117,32 @@ public static class Dialogs
         return row;
     }
 
-    public static async Task<string?> PromptAsync(Window? owner, string title, string label, string initial = "", string? placeholder = null)
+    public static async Task<string?> PromptAsync(
+        Window? owner, string title, string label, string initial = "", string? placeholder = null, bool allowEmpty = false)
     {
         if (owner is null)
             return null;
         var box = new TextBox { Text = initial, PlaceholderText = placeholder ?? "", Classes = { "field" } };
-        var content = DialogBody(title, null, UiKit.Text(label, "fieldLabel"), box);
+        var error = ErrorLabel();
+        BindClearError(box, error);
+        var content = DialogBody(title, null, UiKit.Text(label, "fieldLabel"), box, error);
         var result = "";
         var win = BuildWindow(title, content, 440, 240);
-        var row = ButtonRow(win, () => box.Text is not null, () =>
+        var row = ButtonRow(win, () =>
+        {
+            if (!allowEmpty && string.IsNullOrWhiteSpace(box.Text))
+            {
+                ShowFieldError(box, error, Loc.T("dialog.nameRequired"));
+                return false;
+            }
+            return true;
+        }, () =>
         {
             result = (box.Text ?? "").Trim();
             win.Close(true);
         });
-        ((StackPanel)content).Children.Add(row);
-        box.AttachedToVisualTree += (_, _) => box.Focus();
+        content.Children.Add(row);
+        FocusOnOpen(box, selectAll: true);
         var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
     }
@@ -92,7 +154,7 @@ public static class Dialogs
         var content = DialogBody(title, message);
         var win = BuildWindow(title, content, 420, 220);
         var row = ButtonRow(win, null, () => win.Close(true), okKey);
-        ((StackPanel)content).Children.Add(row);
+        content.Children.Add(row);
         var ok = await win.ShowDialog<bool?>(owner);
         return ok == true;
     }
@@ -101,15 +163,18 @@ public static class Dialogs
     {
         if (owner is null)
             return null;
-        var name = new TextBox { PlaceholderText = "my-profile", Classes = { "field" } };
+        var defaultName = ProfileStore.UniqueName("my-profile");
+        var name = new TextBox { Text = defaultName, PlaceholderText = "my-profile", Classes = { "field" } };
+        var error = ErrorLabel();
+        BindClearError(name, error);
         var options = new[]
         {
             (ProfileTemplate.Socks5Proxy, "profiles.template.socks5", "profiles.template.socks5.desc"),
             (ProfileTemplate.ShadowsocksClient, "profiles.template.client", "profiles.template.client.desc"),
             (ProfileTemplate.ShadowsocksServer, "profiles.template.server", "profiles.template.server.desc"),
         };
-        var radios = new StackPanel { Spacing = 6 };
-        var buttons = new System.Collections.Generic.List<RadioButton>();
+        var radios = new StackPanel { Spacing = 10 };
+        var buttons = new List<RadioButton>();
         foreach (var (template, titleKey, descKey) in options)
         {
             var radio = new RadioButton
@@ -132,12 +197,20 @@ public static class Dialogs
         buttons[0].IsChecked = true;
 
         var content = DialogBody(Loc.T("dialog.newProfile"), null,
-            UiKit.Text(Loc.T("profiles.nameLabel"), "fieldLabel"), name,
+            UiKit.Text(Loc.T("profiles.nameLabel"), "fieldLabel"), name, error,
             UiKit.Text(Loc.T("profiles.template"), "fieldLabel"), radios);
-        var win = BuildWindow(Loc.T("dialog.newProfile"), content, 480, 460);
+        var win = BuildWindow(Loc.T("dialog.newProfile"), content, 480, 420);
         string? createdName = null;
-        ProfileTemplate chosen = ProfileTemplate.Socks5Proxy;
-        var row = ButtonRow(win, () => !string.IsNullOrWhiteSpace(name.Text), () =>
+        var chosen = ProfileTemplate.Socks5Proxy;
+        var row = ButtonRow(win, () =>
+        {
+            if (string.IsNullOrWhiteSpace(name.Text))
+            {
+                ShowFieldError(name, error, Loc.T("dialog.nameRequired"));
+                return false;
+            }
+            return true;
+        }, () =>
         {
             createdName = (name.Text ?? "").Trim();
             foreach (var b in buttons)
@@ -145,7 +218,8 @@ public static class Dialogs
                     chosen = (ProfileTemplate)b.Tag!;
             win.Close(true);
         }, "ui.create");
-        ((StackPanel)content).Children.Add(row);
+        content.Children.Add(row);
+        FocusOnOpen(name, selectAll: true);
         var ok = await win.ShowDialog<bool?>(owner);
         return ok == true && createdName is not null ? (createdName, chosen) : null;
     }
@@ -156,13 +230,23 @@ public static class Dialogs
             return null;
         var nameBox = new TextBox { Text = name, Classes = { "field" }, PlaceholderText = "My subscription" };
         var urlBox = new TextBox { Text = url, Classes = { "field" }, PlaceholderText = Loc.T("subs.urlPlaceholder") };
+        var error = ErrorLabel();
+        BindClearError(urlBox, error);
         var content = DialogBody(Loc.T(titleKey), null,
             UiKit.Text(Loc.T("subs.name"), "fieldLabel"), nameBox,
-            UiKit.Text(Loc.T("subs.url"), "fieldLabel"), urlBox,
+            UiKit.Text(Loc.T("subs.url"), "fieldLabel"), urlBox, error,
             UiKit.Caption(Loc.T("subs.urlSecretHint")));
         var win = BuildWindow(Loc.T(titleKey), content, 520, 360);
         (string, string)? result = null;
-        var row = ButtonRow(win, () => !string.IsNullOrWhiteSpace(urlBox.Text), () =>
+        var row = ButtonRow(win, () =>
+        {
+            if (string.IsNullOrWhiteSpace(urlBox.Text))
+            {
+                ShowFieldError(urlBox, error, Loc.T("dialog.urlRequired"));
+                return false;
+            }
+            return true;
+        }, () =>
         {
             var n = (nameBox.Text ?? "").Trim();
             if (n.Length == 0)
@@ -170,7 +254,8 @@ public static class Dialogs
             result = (n, (urlBox.Text ?? "").Trim());
             win.Close(true);
         });
-        ((StackPanel)content).Children.Add(row);
+        content.Children.Add(row);
+        FocusOnOpen(nameBox);
         var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
     }
@@ -180,6 +265,8 @@ public static class Dialogs
         if (owner is null)
             return null;
         var nameBox = new TextBox { Classes = { "field" }, PlaceholderText = kind == "domain" ? "my-domains" : "my-prefixes" };
+        var error = ErrorLabel();
+        BindClearError(nameBox, error);
         var formats = new[]
         {
             ("auto", "choice.ruleFormat.auto"),
@@ -191,18 +278,27 @@ public static class Dialogs
             combo.Items.Add(Loc.T(key));
 
         var content = DialogBody(Loc.T(titleKey), null,
-            UiKit.Text(Loc.T("dialog.namePrompt"), "fieldLabel"), nameBox,
+            UiKit.Text(Loc.T("dialog.namePrompt"), "fieldLabel"), nameBox, error,
             UiKit.Text(Loc.T("dialog.ruleFormat"), "fieldLabel"), combo,
             UiKit.Caption(Loc.T("rules.formatHint")));
         var win = BuildWindow(Loc.T(titleKey), content, 460, 320);
         (string, string)? result = null;
-        var row = ButtonRow(win, () => !string.IsNullOrWhiteSpace(nameBox.Text), () =>
+        var row = ButtonRow(win, () =>
+        {
+            if (string.IsNullOrWhiteSpace(nameBox.Text))
+            {
+                ShowFieldError(nameBox, error, Loc.T("dialog.nameRequired"));
+                return false;
+            }
+            return true;
+        }, () =>
         {
             var idx = Math.Max(0, combo.SelectedIndex);
             result = ((nameBox.Text ?? "").Trim(), formats[idx].Item1);
             win.Close(true);
         }, "ui.create");
-        ((StackPanel)content).Children.Add(row);
+        content.Children.Add(row);
+        FocusOnOpen(nameBox);
         var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
     }
@@ -238,12 +334,14 @@ public static class Dialogs
             result = ((urlBox.Text ?? "").Trim(), formatItems[idx].Item1);
             win.Close(true);
         }, "ui.save");
-        ((StackPanel)content).Children.Add(row);
+        content.Children.Add(row);
+        FocusOnOpen(urlBox);
         var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
     }
 
-    public static async Task<string?> JsonAsync(Window? owner, string title, string json)
+    public static async Task<string?> JsonAsync(
+        Window? owner, string title, string json, Func<string, string?>? validate = null)
     {
         if (owner is null)
             return null;
@@ -256,8 +354,12 @@ public static class Dialogs
             TextWrapping = Avalonia.Media.TextWrapping.NoWrap,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
             Classes = { "field" },
         };
+        var error = ErrorLabel();
+        error.Margin = new Thickness(0, 8, 0, 0);
+        BindClearError(box, error);
         var header = new StackPanel
         {
             Spacing = 6,
@@ -268,21 +370,32 @@ public static class Dialogs
                 UiKit.Text(Loc.T("profiles.rawJsonHint"), "caption", wrap: true),
             },
         };
-        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto") };
         var win = BuildWindow(title, layout, 780, 700, canResize: true);
         win.MinWidth = 520;
         win.MinHeight = 420;
         string? result = null;
-        var row = ButtonRow(win, () => true, () =>
+        var row = ButtonRow(win, () =>
+        {
+            if (validate is null)
+                return true;
+            var err = validate(box.Text ?? "");
+            if (err is null)
+                return true;
+            ShowFieldError(box, error, err);
+            return false;
+        }, () =>
         {
             result = box.Text;
             win.Close(true);
-        }, "ui.applyRaw");
+        }, "profiles.applyRaw");
         Grid.SetRow(header, 0);
         Grid.SetRow(box, 1);
-        Grid.SetRow(row, 2);
+        Grid.SetRow(error, 2);
+        Grid.SetRow(row, 3);
         layout.Children.Add(header);
         layout.Children.Add(box);
+        layout.Children.Add(error);
         layout.Children.Add(row);
         var ok = await win.ShowDialog<bool?>(owner);
         return ok == true ? result : null;
@@ -302,6 +415,7 @@ public static class Dialogs
             FontSize = 12,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
             Classes = { "field" },
         };
         var header = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 10) };
@@ -316,6 +430,7 @@ public static class Dialogs
         var close = new Button
         {
             Content = Loc.T("ui.close"),
+            Classes = { "ghost" },
             IsDefault = true,
             IsCancel = true,
             MinWidth = 88,
@@ -431,7 +546,7 @@ public static class Dialogs
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 12, 0, 0),
         };
-        var close = new Button { Content = Loc.T("ui.close"), IsCancel = true, MinWidth = 88 };
+        var close = new Button { Content = Loc.T("ui.close"), Classes = { "ghost" }, IsCancel = true, MinWidth = 88 };
         close.Click += (_, _) => win.Close(false);
         buttons.Children.Add(close);
         if (offerRestart && diffs.Count > 0)

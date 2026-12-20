@@ -152,14 +152,27 @@ public sealed class ProfilesPage : UserControl, IDisposable
             var isActive = profile.Name == AppHost.CurrentProfileName;
             var isEditing = profile.Name == _editingProfile;
             var title = new StackPanel { Spacing = 2 };
-            var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var nameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
             var name = UiKit.Text(profile.Name, null, size: 13);
             name.FontWeight = FontWeight.SemiBold;
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            Grid.SetColumn(name, 0);
             nameRow.Children.Add(name);
+            var badgeCol = 1;
             if (isActive)
-                nameRow.Children.Add(UiKit.Badge(Loc.T("profiles.activeBadge"), "#16A34A"));
+            {
+                var activeBadge = UiKit.Badge(Loc.T("profiles.activeBadge"), "#16A34A");
+                activeBadge.Margin = new Thickness(6, 0, 0, 0);
+                Grid.SetColumn(activeBadge, badgeCol++);
+                nameRow.Children.Add(activeBadge);
+            }
             if (profile.IsBroken)
-                nameRow.Children.Add(UiKit.Badge(Loc.T("profiles.invalidBadge"), "#DC2626"));
+            {
+                var brokenBadge = UiKit.Badge(Loc.T("profiles.invalidBadge"), "#DC2626");
+                brokenBadge.Margin = new Thickness(6, 0, 0, 0);
+                Grid.SetColumn(brokenBadge, badgeCol);
+                nameRow.Children.Add(brokenBadge);
+            }
             title.Children.Add(nameRow);
             if (!profile.IsBroken)
                 title.Children.Add(UiKit.Text(Loc.F("profiles.counts", profile.Servers, profile.Clients, profile.Routes), "caption"));
@@ -175,7 +188,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 Margin = new Thickness(0, 0, 0, 2),
                 Cursor = UiKit.HandCursor,
             };
-            ToolTip.SetTip(border, Loc.T("profiles.editHint"));
+            ToolTip.SetTip(border, $"{profile.Name}\n{Loc.T("profiles.editHint")}");
             border.PointerPressed += (_, _) => OpenProfile(profile.Name);
             _listHost.Children.Add(border);
         }
@@ -304,7 +317,9 @@ public sealed class ProfilesPage : UserControl, IDisposable
         {
             var empty = UiKit.Stack(10,
                 UiKit.Key("profiles.noProfiles", "pageSubtitle"),
-                UiKit.Button("profiles.new", () => _ = CreateProfileAsync(), "primary"));
+                UiKit.Row(8,
+                    UiKit.Button("profiles.new", () => _ = CreateProfileAsync(), "primary"),
+                    UiKit.Button("ui.import", () => _ = ImportProfileAsync(), "ghost")));
             empty.Margin = new Thickness(0, 10, 0, 0);
             _editorHost.Children.Add(empty);
             _loading = false;
@@ -332,9 +347,21 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
         if (_config is null)
         {
-            _editorHost.Children.Add(UiKit.Card(UiKit.Stack(8,
-                UiKit.Text(Loc.T("profiles.loadFailed").Replace("{0}", _loadError ?? ""), null, wrap: true),
-                UiKit.Button("ui.reload", ReloadEditedProfile, "ghost"))));
+            var brokenTitle = UiKit.Text(name, null, size: 20);
+            brokenTitle.FontWeight = FontWeight.SemiBold;
+            var brokenPath = UiKit.Text(ProfileStore.PathFor(name), "caption", wrap: true);
+            brokenPath.Cursor = UiKit.HandCursor;
+            brokenPath.PointerPressed += (_, _) => AppHost.OpenInExplorer(ProfileStore.PathFor(name));
+            var brokenError = UiKit.Text(Loc.F("profiles.loadFailed", _loadError ?? ""), null, wrap: true);
+            brokenError.Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#DC2626"));
+
+            var brokenActions = new WrapPanel { Orientation = Orientation.Horizontal };
+            brokenActions.Children.Add(Pad(UiKit.Button("ui.reload", ReloadEditedProfile, "ghost")));
+            brokenActions.Children.Add(Pad(UiKit.Button("profiles.rawJson", () => _ = ShowRawJsonAsync(), "primary")));
+            brokenActions.Children.Add(Pad(UiKit.Button("ui.rename", () => _ = RenameAsync(), "ghost")));
+            brokenActions.Children.Add(Pad(UiKit.Button("ui.delete", () => _ = DeleteAsync(), "dangerLink")));
+
+            _editorHost.Children.Add(UiKit.Card(UiKit.Stack(8, brokenTitle, brokenPath, brokenError, brokenActions)));
             _loading = false;
             RefreshActiveState();
             BuildProfileList();
@@ -376,10 +403,17 @@ public sealed class ProfilesPage : UserControl, IDisposable
         ChoiceHub.Notify();
     }
 
-    private bool SaveNow()
+    private bool SaveNow(bool explicitSave = false)
     {
-        if (!_dirty || _config is null || _editingProfile is null)
+        _saveTimer.Stop();
+        if (_config is null || _editingProfile is null)
             return true;
+        if (!_dirty)
+        {
+            if (explicitSave)
+                _saveStatus.Text = Loc.T("ui.saved");
+            return true;
+        }
         try
         {
             ProfileStore.Save(_editingProfile, _config);
@@ -444,7 +478,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
         pathText.PointerPressed += (_, _) => AppHost.OpenInExplorer(ProfileStore.PathFor(profileName));
 
         var actions = new WrapPanel { Orientation = Orientation.Horizontal };
-        actions.Children.Add(Pad(UiKit.Button("ui.save", () => SaveNow(), "primary")));
+        actions.Children.Add(Pad(UiKit.Button("ui.save", () => SaveNow(explicitSave: true), "primary")));
         _activateButton = UiKit.Button("profiles.activate", () => _ = ActivateEditedProfileAsync(), "ghost");
         actions.Children.Add(Pad(_activateButton));
         actions.Children.Add(Pad(UiKit.Button("ui.validate", () => _ = ShowValidationAsync(), "ghost")));
@@ -791,28 +825,46 @@ public sealed class ProfilesPage : UserControl, IDisposable
     private async Task ShowRawJsonAsync()
     {
         var owner = Window;
-        if (_config is null || _editingProfile is null || owner is null)
+        if (_editingProfile is null || owner is null)
             return;
         try
         {
             if (!await Dialogs.ConfirmAsync(owner, Loc.T("profiles.rawSecretTitle"),
                     Loc.T("profiles.rawSecretBody"), "ui.open"))
                 return;
-            if (_disposed || _config is null || _editingProfile is null)
+            if (_disposed || _editingProfile is null)
                 return;
-            var json = ConfigJson.Serialize(_config);
-            var edited = await Dialogs.JsonAsync(owner, Loc.T("profiles.rawJson"), json);
-            if (_disposed || edited is null || _editingProfile is null)
+            var profileName = _editingProfile;
+            var wasBroken = _config is null;
+            var json = _config is not null
+                ? ConfigJson.Serialize(_config)
+                : File.ReadAllText(ProfileStore.PathFor(profileName));
+            ConfigFile? parsed = null;
+            var edited = await Dialogs.JsonAsync(owner, Loc.T("profiles.rawJson"), json, text =>
+            {
+                try
+                {
+                    parsed = ConfigJson.Parse(text);
+                    return null;
+                }
+                catch (Exception ex)
+                {
+                    return Loc.F("profiles.rawInvalid", ex.Message);
+                }
+            });
+            if (_disposed || edited is null || _editingProfile != profileName)
                 return;
-            var parsed = ConfigJson.Parse(edited);
-            if (string.Equals(ConfigJson.Serialize(parsed), json, StringComparison.Ordinal))
+            parsed ??= ConfigJson.Parse(edited);
+            if (!wasBroken && string.Equals(ConfigJson.Serialize(parsed), json, StringComparison.Ordinal))
                 return;
-            ProfileStore.Save(_editingProfile, parsed);
+            _saveTimer.Stop();
+            ProfileStore.Save(profileName, parsed);
             _dirty = false;
-            if (_editingProfile == AppHost.CurrentProfileName)
+            AppHost.NotifyProfilesChanged();
+            if (profileName == AppHost.CurrentProfileName)
                 AppHost.ReloadCurrent();
             else
-                LoadEditor(_editingProfile);
+                LoadEditor(profileName);
         }
         catch (Exception ex)
         {

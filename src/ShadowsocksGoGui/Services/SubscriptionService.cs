@@ -26,7 +26,7 @@ public sealed class SubscriptionNode
     public bool EnableTcp { get; set; } = true;
     public bool DialerTfo { get; set; } = true;
     public bool EnableUdp { get; set; } = true;
-    public int Mtu { get; set; } = 1500;
+    public int Mtu { get; set; } = 1492;
     public bool Supported { get; set; }
     public string Note { get; set; } = "";
 
@@ -442,8 +442,8 @@ public static class SubscriptionService
             node.DialerTfo = GetBool(e, "dialerTFO", false);
             node.EnableUdp = GetBool(e, "enableUDP", false);
 
-            var mtu = GetInt(e, "mtu", 1500);
-            node.Mtu = mtu >= 1280 ? mtu : 1500;
+            var mtu = GetInt(e, "mtu", 1492);
+            node.Mtu = mtu >= 1280 ? mtu : 1492;
             node.DialerFwmark = GetInt(e, "dialerFwmark");
             node.DialerTrafficClass = GetInt(e, "dialerTrafficClass");
             var paddingPolicy = GetString(e, "paddingPolicy");
@@ -665,7 +665,7 @@ public static class SubscriptionService
             EnableTcp = node.EnableTcp,
             DialerTfo = node.DialerTfo,
             EnableUdp = node.EnableUdp,
-            Mtu = node.Mtu >= 1280 ? node.Mtu : 1500,
+            Mtu = node.Mtu >= 1280 ? node.Mtu : 1492,
             DialerFwmark = node.DialerFwmark,
             DialerTrafficClass = node.DialerTrafficClass,
             PaddingPolicy = node.PaddingPolicy,
@@ -681,7 +681,7 @@ public static class SubscriptionService
     {
         using var _ = CfgObject.SuppressAnyChanged();
         var cfg = new ConfigFile();
-        var socks = new ServerConfig { Name = "socks5", Protocol = "socks5", Mtu = 1500 };
+        var socks = new ServerConfig { Name = "socks5", Protocol = "socks5", Mtu = 1492 };
         socks.TcpListeners.Add(new TcpListenerConfig { Network = "tcp", Address = "127.0.0.1:1080", FastOpen = true });
         socks.UdpListeners.Add(new UdpListenerConfig { Network = "udp", Address = "127.0.0.1:1080" });
         cfg.Servers.Add(socks);
@@ -704,7 +704,7 @@ public static class SubscriptionService
                 Protocol = "direct",
                 EnableTcp = true,
                 EnableUdp = true,
-                Mtu = 1500,
+                Mtu = 1492,
             });
         }
 
