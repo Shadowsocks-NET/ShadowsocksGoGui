@@ -133,6 +133,30 @@ public class RuleSetTests
         Assert.Contains("domain:example.com", text);
         Assert.DoesNotContain("suffix:example.com", text);
     }
+
+    [Fact]
+    public void BuildCandidateUrls_AddsReleasesAndJsDelivrMirrorsForRawGitHub()
+    {
+        var mmdbUrls = RuleSetService.BuildCandidateUrls(
+            "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country.mmdb");
+        Assert.Equal(
+        [
+            "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country.mmdb",
+            "https://github.com/Loyalsoldier/geoip/releases/latest/download/Country.mmdb",
+            "https://cdn.jsdelivr.net/gh/Loyalsoldier/geoip@release/Country.mmdb",
+        ], mmdbUrls);
+
+        var gobUrls = RuleSetService.BuildCandidateUrls(
+            "https://raw.githubusercontent.com/database64128/shadowsocks-go-domain-sets/release/ss-go-gob-cn");
+        Assert.Equal(
+        [
+            "https://raw.githubusercontent.com/database64128/shadowsocks-go-domain-sets/release/ss-go-gob-cn",
+            "https://cdn.jsdelivr.net/gh/database64128/shadowsocks-go-domain-sets@release/ss-go-gob-cn",
+        ], gobUrls);
+
+        var customUrls = RuleSetService.BuildCandidateUrls("https://example.com/rules.txt");
+        Assert.Equal(["https://example.com/rules.txt"], customUrls);
+    }
 }
 
 [Collection("AppPaths")]

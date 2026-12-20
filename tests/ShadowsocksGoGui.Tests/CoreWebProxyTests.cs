@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
 using ShadowsocksGoGui.Services;
 using Xunit;
 
@@ -109,5 +113,73 @@ public class CoreWebProxyTests
 
             Assert.Equal(new[] { "core", "direct" }, routes.Select(r => r.Name).ToArray());
         });
+    }
+
+    [Fact]
+    public async Task SafeHttp_ProxyTunnel500_RetriesThenFallsBackToDirect()
+    {
+        var originalCore = CoreWebProxy.Resolver;
+        var originalSystem = CoreWebProxy.SystemProxyResolver;
+        var originalSender = SafeHttp.SendOverrideForTests;
+        var attempts = new List<string>();
+        try
+        {
+            CoreWebProxy.Resolver = () => new Uri("http://127.0.0.1:8080");
+            CoreWebProxy.SystemProxyResolver = _ => null;
+            SafeHttp.SendOverrideForTests = (route, _, _, _) =>
+            {
+                attempts.Add(route.Name);
+                if (route.ProxyUri is not null)
+                {
+                    throw new HttpRequestException(
+                        HttpRequestError.ProxyTunnelError,
+                        "The proxy tunnel request to proxy 'http://127.0.0.1:8080' failed with status code '500'.");
+                }
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("ok"),
+                });
+            };
+
+            var body = await SafeHttp.GetStringAsync("https://example.com/test");
+
+            Assert.Equal("ok", body);
+            Assert.Equal(new[] { "core", "core", "direct" }, attempts);
+        }
+        finally
+        {
+            CoreWebProxy.Resolver = originalCore;
+            CoreWebProxy.SystemProxyResolver = originalSystem;
+            SafeHttp.SendOverrideForTests = originalSender;
+        }
+    }
+
+    [Fact]
+    public async Task SafeHttp_Origin404_DoesNotFallbackToDirect()
+    {
+        var originalCore = CoreWebProxy.Resolver;
+        var originalSystem = CoreWebProxy.SystemProxyResolver;
+        var originalSender = SafeHttp.SendOverrideForTests;
+        var attempts = new List<string>();
+        try
+        {
+            CoreWebProxy.Resolver = () => new Uri("http://127.0.0.1:8080");
+            CoreWebProxy.SystemProxyResolver = _ => null;
+            SafeHttp.SendOverrideForTests = (route, _, _, _) =>
+            {
+                attempts.Add(route.Name);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            };
+
+            await Assert.ThrowsAsync<HttpRequestException>(() =>
+                SafeHttp.GetStringAsync("https://example.com/missing"));
+            Assert.Equal(new[] { "core" }, attempts);
+        }
+        finally
+        {
+            CoreWebProxy.Resolver = originalCore;
+            CoreWebProxy.SystemProxyResolver = originalSystem;
+            SafeHttp.SendOverrideForTests = originalSender;
+        }
     }
 }

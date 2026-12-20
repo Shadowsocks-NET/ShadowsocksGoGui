@@ -569,24 +569,7 @@ public static class RuleSetService
         }
         try
         {
-            progress?.Report(Loc.F("rules.downloadingHost", SafeHttp.DescribeHost(info.SourceUrl)));
-
-            using var response = await SafeHttp.SendAsync(
-                info.SourceUrl, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (response.Content.Headers.ContentLength is > MaxRuleSetBytes)
-            {
-                info.LastError = "Rule set is larger than 64 MB.";
-                Save();
-                return (false, info.LastError);
-            }
-
-            byte[] bytes;
-            await using (var source = await response.Content.ReadAsStreamAsync(ct))
-            await using (var buffer = new MemoryStream())
-            {
-                await AtomicFile.CopyAsync(source, buffer, MaxRuleSetBytes, ct);
-                bytes = buffer.ToArray();
-            }
+            var bytes = await DownloadBytesWithMirrorsAsync(info.SourceUrl, progress, ct);
 
             if (LooksLikeHtml(bytes))
             {
@@ -761,22 +744,7 @@ public static class RuleSetService
 
         try
         {
-            progress?.Report(Loc.F("rules.downloadingHost", SafeHttp.DescribeHost(url)));
-            using var response = await SafeHttp.SendAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (response.Content.Headers.ContentLength is > MaxRuleSetBytes)
-            {
-                lock (Gate) _geoIp.LastError = "GeoIP database is larger than 64 MB.";
-                Save();
-                return (false, "GeoIP database is larger than 64 MB.");
-            }
-
-            byte[] bytes;
-            await using (var source = await response.Content.ReadAsStreamAsync(ct))
-            await using (var buffer = new MemoryStream())
-            {
-                await AtomicFile.CopyAsync(source, buffer, MaxRuleSetBytes, ct);
-                bytes = buffer.ToArray();
-            }
+            var bytes = await DownloadBytesWithMirrorsAsync(url, progress, ct);
 
             if (LooksLikeHtml(bytes) || !IsValidMmdb(bytes))
             {
@@ -1091,6 +1059,76 @@ public static class RuleSetService
             cfg.RaiseAnyChanged();
 
         return new RoutingApplyResult(domainSetsApplied, prefixSetsApplied, routesAdded, geoIpSet, directClientAdded, systemResolverAdded);
+    }
+
+    internal static IReadOnlyList<string> BuildCandidateUrls(string primaryUrl)
+    {
+        var list = new List<string>(3) { primaryUrl };
+        if (!Uri.TryCreate(primaryUrl, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Host, "raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return list;
+        }
+
+        var rawPath = uri.AbsolutePath.TrimStart('/');
+        var parts = rawPath.Split('/', 4);
+        if (parts.Length < 4 || parts.Any(string.IsNullOrEmpty))
+            return list;
+
+        var (owner, repo, branch, filePath) = (parts[0], parts[1], parts[2], parts[3]);
+        if (string.Equals(owner, "Loyalsoldier", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(repo, "geoip", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(branch, "release", StringComparison.OrdinalIgnoreCase) &&
+            !filePath.Contains('/') &&
+            filePath.EndsWith(".mmdb", StringComparison.OrdinalIgnoreCase))
+        {
+            list.Add($"https://github.com/{owner}/{repo}/releases/latest/download/{filePath}");
+        }
+
+        list.Add($"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{filePath}");
+        return list;
+    }
+
+    private static async Task<byte[]> DownloadBytesWithMirrorsAsync(
+        string primaryUrl, IProgress<string>? progress, CancellationToken ct)
+    {
+        var candidates = BuildCandidateUrls(primaryUrl);
+        Exception? lastError = null;
+
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var url = candidates[i];
+            try
+            {
+                progress?.Report(Loc.F("rules.downloadingHost", SafeHttp.DescribeHost(url)));
+                using var response = await SafeHttp.SendAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (response.Content.Headers.ContentLength is > MaxRuleSetBytes)
+                    throw new InvalidDataException("File is larger than 64 MB.");
+
+                await using var source = await response.Content.ReadAsStreamAsync(ct);
+                await using var buffer = new MemoryStream();
+                await AtomicFile.CopyAsync(source, buffer, MaxRuleSetBytes, ct);
+                var bytes = buffer.ToArray();
+                if (LooksLikeHtml(bytes) && i < candidates.Count - 1)
+                {
+                    Diag.Log($"RuleSetService: {SafeHttp.DescribeHost(url)} returned HTML, trying fallback mirror");
+                    lastError = new InvalidDataException("The URL returned an HTML page, not a rule list.");
+                    continue;
+                }
+                return bytes;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Diag.Exception($"RuleSetService.Download ({SafeHttp.DescribeHost(url)})", ex);
+                lastError = ex;
+            }
+        }
+
+        throw lastError ?? new HttpRequestException("Download failed.");
     }
 
     private static void UpsertLocked(RuleSetInfo info)
