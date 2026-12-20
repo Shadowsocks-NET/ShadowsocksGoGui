@@ -6,6 +6,17 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.6.4
+
+- **Native `gob` binary domain sets (`database64128/shadowsocks-go-domain-sets`)**:
+  - Full support for downloading, batch-importing, validating (`BuilderGob` header), storing, and previewing official `shadowsocks-go` `gob` binary domain sets alongside text lists (preserving `# shadowsocks-go domain set capacity hint` headers).
+  - Multi-file import automatically detects `gob` vs text and strips `ss-go-gob-` / `ss-go-` filename prefixes; declaring or syncing a domain set in Profiles automatically sets `type: "gob"` or `"text"`.
+  - Grouped online catalog featuring all 13 official `ss-go-gob-*` sets, IP prefix sets (`private`, `cn-ip`, etc.), live **Added**/**Recommended** badges, and a collapsible classic v2ray text section.
+- **GeoIP database (`Country.mmdb`) management**:
+  - Added a dedicated GeoIP card on the Rule sets page storing `rules/geoip/Country.mmdb`, with online downloads (`Country.mmdb`, compact `Country-only-cn-private.mmdb`, or `GeoLite2-Country.mmdb`), local `.mmdb` import with MaxMind marker validation, and one-click apply to the active profile.
+- **One-click recommended routing framework & update all**:
+  - Added **Download recommended pack** (`category-ads-all`, `private`, `cn`, `geolocation-!cn@cn`, `private` IP CIDR, and `Country.mmdb`), **Apply framework to active profile** (`ads` → `reject`, `direct` → `private`/`cn`/`CN` GeoIP, `cn-verify-ip` → `geolocation-!cn@cn` verified against `CN` GeoIP via `system` DNS without touching existing servers, clients, secrets, or custom routes), and **Update all rules**.
+
 ## What's new in v1.6.3
 
 - **Fixed New Profile & modal dialog UX**:
@@ -104,10 +115,10 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained single-file build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.6.3-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
+`ShadowsocksGoGui-v1.6.4-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
-v1.6.3 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
+v1.6.4 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
 
 - Windows / Linux / macOS: `.tar.zst`
 - Checksums: `SHA256SUMS.txt`

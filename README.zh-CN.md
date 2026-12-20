@@ -9,6 +9,17 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.6.4 更新
+
+- **原生支持 `shadowsocks-go` 官方 `gob` 二进制域名集（`database64128/shadowsocks-go-domain-sets`）**：
+  - 完整支持 `gob` 二进制域名集的在线下载、多文件批量导入、文件头校验（`BuilderGob`）、原子落盘与元信息预览；文本域名集同步保留 `# shadowsocks-go domain set capacity hint` 容量提示。
+  - 导入时自动区分 `gob` 与文本并剥离 `ss-go-gob-` / `ss-go-` 文件名前缀；在配置页选入或同步规则集时自动写入正确的 `type: "gob"` / `"text"`。
+  - 在线规则源按「shadowsocks-go 官方域名集（13 个 gob 全集）」「IP 前缀集（CIDR）」「其他经典 v2ray 文本（折叠）」分组，并实时显示「已添加」「推荐」徽章。
+- **新增 GeoIP 国家数据库（`Country.mmdb`）管理**：
+  - 在「域名与 IP 规则」页新增 GeoIP 卡片（统一存放于 `rules/geoip/Country.mmdb`），支持从 `Loyalsoldier/geoip` 下载/更新（可选 `Country.mmdb`、精简 `Country-only-cn-private.mmdb` 或 `GeoLite2-Country.mmdb`）、导入本地 `.mmdb`（含 MaxMind 文件头校验）以及一键写入当前配置路径。
+- **一键推荐分流框架与全部更新**：
+  - 新增「一键下载推荐规则包」（`category-ads-all`、`private`、`cn`、`geolocation-!cn@cn`、`private` 前缀集与 `Country.mmdb`）、「套用分流框架到当前配置」（自动补齐 `ads` → `reject`、`direct` → `private`/`cn`/`CN` GeoIP、`cn-verify-ip` → `geolocation-!cn@cn` 经 `system` DNS 校验 `CN` GeoIP，不覆盖已有服务器、客户端、密钥或自定义路由）与「更新全部规则」。
+
 ## v1.6.3 更新
 
 - **修复新建配置与弹窗交互问题**：
@@ -107,10 +118,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.6.3-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.6.4-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.6.3 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.6.4 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`
