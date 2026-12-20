@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Formats.Tar;
 using System.IO;
-using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -34,7 +33,7 @@ public class AppUpdateServiceTests
     {
         var assets = new List<(string Name, string Url, string? Digest, long Size)>
         {
-            ("ShadowsocksGoGui-v1.6.7-windows-arm64-portable.zip", "https://github.com/x/y/arm64-portable.zip", null, 100),
+            ("ShadowsocksGoGui-v1.6.7-windows-arm64-portable.tar.zst", "https://github.com/x/y/arm64-portable.tar.zst", null, 100),
         };
         var release = new AppUpdateRelease();
 
@@ -49,28 +48,13 @@ public class AppUpdateServiceTests
     {
         var assets = new List<(string Name, string Url, string? Digest, long Size)>
         {
-            ("ShadowsocksGoGui-v1.6.7-windows-x64-portable.zip", "https://github.com/x/y/x64-portable.zip", null, 100),
+            ("ShadowsocksGoGui-v1.6.7-windows-x64-portable.tar.zst", "https://github.com/x/y/x64-portable.tar.zst", null, 100),
         };
         var release = new AppUpdateRelease();
 
         AppUpdateService.SelectWindowsAsset(release, assets, Architecture.Arm64);
 
-        Assert.Equal("ShadowsocksGoGui-v1.6.7-windows-x64-portable.zip", release.AssetName);
-    }
-
-    [Fact]
-    public void SelectWindowsAsset_PrefersZipOverTarZst()
-    {
-        var assets = new List<(string Name, string Url, string? Digest, long Size)>
-        {
-            ("ShadowsocksGoGui-v1.6.7-windows-x64-portable.tar.zst", "https://github.com/x/y/x64-portable.tar.zst", null, 100),
-            ("ShadowsocksGoGui-v1.6.7-windows-x64-portable.zip", "https://github.com/x/y/x64-portable.zip", null, 120),
-        };
-        var release = new AppUpdateRelease();
-
-        AppUpdateService.SelectWindowsAsset(release, assets, Architecture.X64);
-
-        Assert.Equal("ShadowsocksGoGui-v1.6.7-windows-x64-portable.zip", release.AssetName);
+        Assert.Equal("ShadowsocksGoGui-v1.6.7-windows-x64-portable.tar.zst", release.AssetName);
     }
 
     [Fact]
@@ -262,68 +246,6 @@ public class AppUpdateServiceTests
     }
 
     [Fact]
-    public async Task ExtractPackageAsync_ExtractsZipExeAndCompanionNativeDlls()
-    {
-        var tempRoot = CreateTempDir();
-        try
-        {
-            var archivePath = Path.Combine(tempRoot, "app.zip");
-            CreateZip(archivePath,
-            [
-                ("ShadowsocksGoGui.exe", "zip-exe-bytes"),
-                ("av_libglesv2.dll", "zip-gles-bytes"),
-                ("libHarfBuzzSharp.dll", "zip-hb-bytes"),
-                ("libSkiaSharp.dll", "zip-skia-bytes"),
-            ]);
-
-            var stagingDir = Path.Combine(tempRoot, "staging");
-            Directory.CreateDirectory(stagingDir);
-
-            var stagedExe = await AppUpdateService.ExtractPackageAsync(archivePath, stagingDir, CancellationToken.None);
-
-            Assert.NotNull(stagedExe);
-            var payloadDir = Path.GetDirectoryName(stagedExe)!;
-            Assert.Equal(Path.Combine(stagingDir, "payload", "ShadowsocksGoGui.exe"), stagedExe);
-            Assert.Equal("zip-exe-bytes", File.ReadAllText(Path.Combine(payloadDir, "ShadowsocksGoGui.exe")));
-            Assert.Equal("zip-gles-bytes", File.ReadAllText(Path.Combine(payloadDir, "av_libglesv2.dll")));
-            Assert.Equal("zip-hb-bytes", File.ReadAllText(Path.Combine(payloadDir, "libHarfBuzzSharp.dll")));
-            Assert.Equal("zip-skia-bytes", File.ReadAllText(Path.Combine(payloadDir, "libSkiaSharp.dll")));
-        }
-        finally
-        {
-            TryDeleteDir(tempRoot);
-        }
-    }
-
-    [Theory]
-    [InlineData("../escape.dll")]
-    [InlineData("nested/libSkiaSharp.dll")]
-    [InlineData("ShadowsocksGoGui.exe.old")]
-    public async Task ExtractPackageAsync_RejectsUnsafeZipEntries(string badName)
-    {
-        var tempRoot = CreateTempDir();
-        try
-        {
-            var archivePath = Path.Combine(tempRoot, "app.zip");
-            CreateZip(archivePath,
-            [
-                ("ShadowsocksGoGui.exe", "exe"),
-                (badName, "payload"),
-            ]);
-
-            var stagingDir = Path.Combine(tempRoot, "staging");
-            Directory.CreateDirectory(stagingDir);
-
-            await Assert.ThrowsAsync<InvalidDataException>(() =>
-                AppUpdateService.ExtractPackageAsync(archivePath, stagingDir, CancellationToken.None));
-        }
-        finally
-        {
-            TryDeleteDir(tempRoot);
-        }
-    }
-
-    [Fact]
     public void BoundedReadStream_RejectsReadsExceedingLimit()
     {
         using var inner = new MemoryStream(new byte[32]);
@@ -419,19 +341,6 @@ public class AppUpdateServiceTests
         finally
         {
             TryDeleteDir(tempRoot);
-        }
-    }
-
-    private static void CreateZip(string path, (string Name, string Content)[] entries)
-    {
-        using var file = File.Create(path);
-        using var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: false);
-        foreach (var (name, content) in entries)
-        {
-            var entry = archive.CreateEntry(name, CompressionLevel.Optimal);
-            using var stream = entry.Open();
-            var bytes = Encoding.UTF8.GetBytes(content);
-            stream.Write(bytes, 0, bytes.Length);
         }
     }
 

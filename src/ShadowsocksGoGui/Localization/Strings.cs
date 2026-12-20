@@ -569,7 +569,7 @@ public static class Strings
         ["tray.noProfiles"] = T("没有配置文件", "No profiles"),
         ["tray.exit"] = T("退出", "Exit"),
         ["settings.appUpdate"] = T("GUI 更新", "GUI update"),
-        ["settings.appUpdateHint"] = T("检查本程序自身的 GitHub Release。下载便携 zip 后自动解压、替换当前程序文件并重启；更新前会先保存配置并停止核心。", "Checks this app's own GitHub releases. Downloads a portable zip, replaces the current app files and restarts; profiles are saved and the core is stopped first."),
+        ["settings.appUpdateHint"] = T("检查本程序自身的 GitHub Release。下载 portable tar.zst 后单趟流式解压、替换当前程序文件并重启；更新前会先保存配置并停止核心。", "Checks this app's own GitHub releases. Downloads a portable tar.zst, extracts it in a single streaming pass, replaces the current app files and restarts; profiles are saved and the core is stopped first."),
         ["settings.appVersion"] = T("当前版本 {0}", "Current version {0}"),
         ["settings.appUpdateIdle"] = T("点击“检查更新”获取最新版本。", "Click Check for updates to query the latest release."),
         ["settings.checkAppUpdate"] = T("检查更新", "Check for updates"),

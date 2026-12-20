@@ -8,8 +8,7 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 ## What's new in v1.6.7
 
-- **Windows portable `.zip` releases (one-step native extraction)**: switched Windows release archives from `.tar.zst` to `*-portable.zip` so Windows 10/11 File Explorer and 7-Zip extract directly in a single step without double-extracting an intermediate `.tar` file (Linux/macOS remain `*-portable.tar.zst` to preserve Unix execute permissions).
-- **Single-pass streaming extraction & zero-copy in-place self-update**: GUI self-updates now download `*-portable.zip` and extract directly into `ShadowsocksGoGui.new` next to the app for a same-volume rename without copying files a second time; `.tar.zst` extraction in both `CoreService` and `AppUpdateService` now streams `DecompressionStream` directly into `TarReader` via `BoundedReadStream` with no intermediate `.tar` written to disk.
+- **Single-pass streaming `.tar.zst` extraction & zero-copy in-place self-update**: kept `*-portable.tar.zst` uniformly across all platforms (compatible with v1.6.6 self-updates and directly extractable in one step on Windows 11 File Explorer), while upgrading both `AppUpdateService` and `CoreService` to stream `DecompressionStream` directly into `TarReader` via `BoundedReadStream` with zero intermediate `.tar` file written to disk. GUI self-updates also extract directly into `ShadowsocksGoGui.new` next to the app so the updater performs an in-place same-volume rename without copying extracted files a second time.
 
 ## What's new in v1.6.6
 
@@ -130,12 +129,11 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained portable build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.6.7-windows-x64-portable.zip`. Extract all files (`ShadowsocksGoGui.exe` and its companion native `.dll`s) into a folder in one step with Windows Explorer or 7-Zip and run `ShadowsocksGoGui.exe`; no .NET runtime is required. Native libraries stay next to the executable instead of self-extracting to `%TEMP%\.net`, and single-file compression is disabled so assemblies are memory-mapped directly without decompression overhead.
+`ShadowsocksGoGui-v1.6.7-windows-x64-portable.tar.zst`. Extract all files (`ShadowsocksGoGui.exe` and its companion native `.dll`s) into a folder (Windows 11 File Explorer extracts `.tar.zst` directly in one step; on older systems use `tar --zstd -xf` or 7-Zip 24.09+) and run `ShadowsocksGoGui.exe`; no .NET runtime is required. Native libraries stay next to the executable instead of self-extracting to `%TEMP%\.net`, and single-file compression is disabled so assemblies are memory-mapped directly without decompression overhead.
 
 Releases provide Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 portable archives:
 
-- Windows: `*-portable.zip` (extracts directly in one step with built-in Windows Explorer)
-- Linux / macOS: `*-portable.tar.zst` (preserves Unix execute permissions; extract with `tar --zstd -xf`)
+- Windows / Linux / macOS: `*-portable.tar.zst`
 - Checksums: `SHA256SUMS.txt`
 
 macOS assets are unsigned and not notarized; on first launch you may need to right-click and choose **Open**. Linux requires the usual desktop GUI libraries.
@@ -147,7 +145,7 @@ macOS assets are unsigned and not notarized; on first launch you may need to rig
 - **Reliability**: profile, rule-set, settings, and subscription writes use an atomic replace with a `.bak` copy for recovery; deleting or renaming a profile also removes its backup. GUI self-updates refuse to install when neither a per-asset digest nor a checksum is available.
 - **Domain & Prefix Sets**: maintain global domain sets and IP prefix sets; download common rule sources online, import local files, create empty sets, edit sources, and preview rules. On download, v2ray `domain:` / `full:` / `regex:` entries are normalized to ss-go `suffix:` / `domain:` / `regexp:`.
 - **Subscriptions**: supports SIP008 JSON subscriptions and Shadowsocks Go client configs (including the `clients` format produced by `shadowsocks-uri-generator`); update one or all subscriptions online, mark node availability, and add nodes as clients, merge them into a client group, or create a new profile directly. ss-go v1.15 only implements Shadowsocks 2022; classic AEAD nodes are marked unavailable.
-- **Settings**: core path (when left blank, the GUI searches the data-directory `core/`, the application directory, and `PATH`), version detection, GitHub Releases update checks and automatic downloads, GUI self-update (download `*-portable.zip`, verify SHA-256, extract directly to the swap folder, replace the current app files, and restart), UI language (Simplified Chinese / English), theme, log level, traffic refresh interval, delete confirmation, subscription update checks on startup, and more.
+- **Settings**: core path (when left blank, the GUI searches the data-directory `core/`, the application directory, and `PATH`), version detection, GitHub Releases update checks and automatic downloads, GUI self-update (download `*-portable.tar.zst`, verify SHA-256, stream-extract directly to the swap folder without an intermediate `.tar`, replace the current app files, and restart), UI language (Simplified Chinese / English), theme, log level, traffic refresh interval, delete confirmation, subscription update checks on startup, and more.
 - **Tray & startup**: optional tray icon with background operation after the window is closed; automatic startup after Windows login (current-user `Run` registry entry, portable exe only); start minimized to tray; use a fixed profile or the last-used profile at startup; auto-connect after startup; optional Windows system proxy sync (uses the active profile's HTTP listener; SOCKS5 is not written to the Windows system proxy; restores the previous proxy when the core stops or the app exits; profile switches keep it enabled); switch profiles directly from the tray menu. If the core is running, it is stopped and restarted with the new profile. A second launch wakes the existing window instead of starting another core. After a successful update and normal start, the previous version backup (`ShadowsocksGoGui.old` / legacy `ShadowsocksGoGui.exe.old`) is removed automatically.
 
 ## Build and run
@@ -185,7 +183,7 @@ Starting with v1.3.0, `.github/workflows/release.yml` builds the following self-
 
 Build targets only distinguish operating system and CPU architecture (x64/arm64); `x86-64-v2/v3/v4` are not .NET RIDs and are not packaged separately.
 
-The workflow produces `*-portable.zip` for Windows (one-step native extraction in Windows Explorer and single-pass GUI self-update) and `*-portable.tar.zst` for Linux/macOS (uncompressed managed single-file host plus side-by-side native libraries, so startup does not decompress managed assemblies into memory or extract native libraries into `%TEMP%\.net`). It also generates a combined `SHA256SUMS.txt`. macOS assets are unsigned and not notarized; on first launch you may need to right-click and choose **Open**. Linux requires the usual desktop GUI libraries.
+The workflow produces `*-portable.tar.zst` for every platform (uncompressed managed single-file host plus side-by-side native libraries, so startup does not decompress managed assemblies into memory or extract native libraries into `%TEMP%\.net`): Windows `*-portable.tar.zst` serves the single-pass streaming GUI self-updater, and Linux/macOS also use `*-portable.tar.zst`. It also generates a combined `SHA256SUMS.txt`. macOS assets are unsigned and not notarized; on first launch you may need to right-click and choose **Open**. Linux requires the usual desktop GUI libraries.
 
 The release tag must point to a commit that contains this workflow. The workflow strips the leading `v` from the tag and uses the result to override the exe version.
 
