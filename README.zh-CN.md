@@ -9,6 +9,20 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.6.3 更新
+
+- **修复新建配置与弹窗交互问题**：
+  - 「新建配置文件」默认预填不重名名称（`my-profile`）并自动聚焦全选，其他输入弹窗也补齐自动聚焦与必填项红框/文字提示，彻底修复未改名称时点「创建」无反应的问题。
+  - 修复按钮文字左对齐及取消/确定按钮高度不一致的问题；不可缩放弹窗改为自适应内容高度并隐藏多余的最小化/最大化按钮。
+  - 修复原始 JSON 弹窗按钮显示 `ui.applyRaw` 原始键名的问题，改为弹窗内就地校验 JSON 语法，输错时不再关闭弹窗丢失编辑内容。
+- **配置文件页与表单编辑器修复**：
+  - 解析失败的损坏配置文件现在可直接在界面中用「原始 JSON」修复、重命名或删除；左侧长名称自动省略，不再把「当前」「无法解析」徽章挤出可视区域。
+  - 修复重命名正在运行的配置文件后「待生效改动」提示条与差异追踪失效的问题。
+  - 新增/删除/调整服务器、客户端、路由卡片顺序时保留其他卡片展开状态并自动展开新建项；路由前缀集下拉补齐全局规则库选项并自动声明 `router.prefixSets`；CA 证书路径列表新增「选择文件」按钮。
+- **默认 MTU 改为 `1492` 并新增常见 MTU 预设下拉框**：
+  - 模型、配置模板、编辑器默认项及订阅节点的默认 MTU 统一调整为 `1492`。
+  - 服务器与客户端的 MTU 字段升级为常见中国/国际互联网 MTU 预设下拉框（含 `1500` / `1492` / `1480` / `1452` / `1440` / `1420` / `1400` / `1280` / `0` 及「自定义数值…」）。
+
 ## v1.6.2 更新
 
 - **修复 `shadowsocks-go` 核心日志级别识别**：适配 `shadowsocks-go` v1.15.x `-zapConf console-nocolor` 的空格分隔 `WARN`/`ERROR`/`FATAL`/`INFO`/`DEBUG` 格式（同时兼容 `console-notime` 及新版 `tslog`/`slog` 格式），在不改动核心日志输出格式的前提下修复首页日志警告/错误着色与级别筛选。
@@ -93,10 +107,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 Windows x64 自包含单文件版可从
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest) 下载：
-`ShadowsocksGoGui-v1.6.2-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
+`ShadowsocksGoGui-v1.6.3-windows-x64.tar.zst`。解压后直接运行 `ShadowsocksGoGui.exe`，无需安装 .NET 运行时。
 `tar.zst` 可用 7-Zip 24.09+ 或 `zstd` + `tar` 解压。
 
-v1.6.2 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
+v1.6.3 同时提供 Windows x64/arm64、Linux x64/arm64、macOS x64/arm64 资产：
 
 - Windows / Linux / macOS：`.tar.zst`
 - 校验文件：`SHA256SUMS.txt`

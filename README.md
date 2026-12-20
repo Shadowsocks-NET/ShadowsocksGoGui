@@ -6,6 +6,20 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.6.3
+
+- **Fixed New Profile & modal dialog UX**:
+  - Pre-filled the New Profile name field with a unique default (`my-profile`) and auto-focused/selected input fields across dialogs, with inline red error feedback when required fields are empty so clicking **Create** never silently fails.
+  - Centered button labels across the app, aligned dialog action button heights, auto-sized non-resizable modal dialogs to fit content without dead bottom space, and hid unnecessary minimize/maximize chrome.
+  - Fixed the missing localization key on the Raw JSON **Apply JSON** button and added inline JSON validation inside the dialog so syntax errors never discard edits.
+- **Profiles page & form editor fixes**:
+  - Broken/unreadable profile files can now be inspected/repaired via Raw JSON, renamed, or deleted directly in the GUI; long profile names truncate with ellipsis so status badges remain visible.
+  - Renaming the currently running profile now preserves pending-change diff tracking and the restart banner.
+  - Adding, removing, or reordering server/client/route cards preserves expanded state and auto-expands newly added items; route prefix-set pickers now list and auto-declare global library prefix sets; CA certificate path lists gained a file browser button.
+- **Default MTU 1492 & MTU preset picker**:
+  - Changed the default MTU across models, profile templates, form defaults, and subscriptions from `1500` to `1492`.
+  - Replaced plain numeric MTU inputs with a bilingual preset dropdown covering common Chinese and international network MTUs (`1500`, `1492`, `1480`, `1452`, `1440`, `1420`, `1400`, `1280`, plus `0` omit and a **Custom value…** option for any integer).
+
 ## What's new in v1.6.2
 
 - **Fixed `shadowsocks-go` log level classification**: updated `CoreLogFilter` to match `shadowsocks-go` v1.15.x `-zapConf console-nocolor` space-separated `WARN`/`ERROR`/`FATAL`/`INFO`/`DEBUG` output (as well as `console-notime` and upcoming `tslog`/`slog` formats), fixing missing warning/error coloring and level filtering without changing the core's output format.
@@ -90,10 +104,10 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained single-file build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.6.2-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
+`ShadowsocksGoGui-v1.6.3-windows-x64.tar.zst`. Extract it and run `ShadowsocksGoGui.exe`; no .NET runtime is required.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
-v1.6.2 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
+v1.6.3 also provides Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 assets:
 
 - Windows / Linux / macOS: `.tar.zst`
 - Checksums: `SHA256SUMS.txt`
