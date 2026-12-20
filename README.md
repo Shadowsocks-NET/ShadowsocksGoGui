@@ -6,6 +6,11 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.6.6
+
+- **Faster startup, lower memory usage, and zero `%TEMP%\.net` extraction**: disabled `EnableCompressionInSingleFile` and `IncludeNativeLibrariesForSelfExtract` in release/CI builds. Managed assemblies stay in an uncompressed single-file host and are memory-mapped directly from disk (no runtime decompression into private memory), while Avalonia/SkiaSharp native libraries (`av_libglesv2.dll`, `libHarfBuzzSharp.dll`, `libSkiaSharp.dll` on Windows; `.so`/`.dylib` on Linux/macOS) sit side-by-side next to the executable instead of extracting to `%TEMP%\.net`.
+- **Multi-file portable self-updater & safe transition from v1.6.5**: renamed release archives to `*-portable.tar.zst` so existing <=v1.6.5 self-updaters do not overwrite only `ShadowsocksGoGui.exe` without its companion DLLs (users upgrading from <=v1.6.5 should download and extract the new portable package once). Upgraded `AppUpdateService` to extract, validate, atomically swap, back up (`ShadowsocksGoGui.old`), roll back, and clean up all files in the portable archive.
+
 ## What's new in v1.6.5
 
 - **Proxy route fallback & retry for all GUI downloads**: updated `SafeHttp` (used by rule sets, GeoIP `Country.mmdb`, subscriptions, and core downloads) to retry transient proxy tunnel/transport failures and automatically fall back across `core` → `system` → `direct` via `CoreWebProxy.GetRoutes`, fixing downloads aborting immediately when a local proxy returns HTTP 500 on `CONNECT`.
@@ -120,7 +125,7 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 The Windows x64 self-contained portable build is available from
 [GitHub Releases](https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/latest):
-`ShadowsocksGoGui-v1.6.5-windows-x64-portable.tar.zst`. Extract all files (`ShadowsocksGoGui.exe` and its companion native `.dll`s) into a folder and run `ShadowsocksGoGui.exe`; no .NET runtime is required. Native libraries stay next to the executable instead of self-extracting to `%TEMP%\.net`, and single-file compression is disabled so assemblies are memory-mapped directly without decompression overhead.
+`ShadowsocksGoGui-v1.6.6-windows-x64-portable.tar.zst`. Extract all files (`ShadowsocksGoGui.exe` and its companion native `.dll`s) into a folder and run `ShadowsocksGoGui.exe`; no .NET runtime is required. Native libraries stay next to the executable instead of self-extracting to `%TEMP%\.net`, and single-file compression is disabled so assemblies are memory-mapped directly without decompression overhead.
 `.tar.zst` can be extracted with 7-Zip 24.09+ or with `zstd` + `tar`.
 
 Releases provide Windows x64/arm64, Linux x64/arm64, and macOS x64/arm64 portable archives:
