@@ -48,20 +48,35 @@ public sealed class AppUpdateException : Exception
 }
 
 /// <summary>
-/// Checks the GUI's own GitHub releases and stages a new portable exe.
-/// The running image is replaced by a detached PowerShell helper after the app exits.
+/// Checks the GUI's own GitHub releases and stages a new portable build (exe plus side-by-side native libraries).
+/// The running files are replaced by a detached PowerShell helper after the app exits.
 /// </summary>
 public static class AppUpdateService
 {
     private const string Repo = "Shadowsocks-NET/ShadowsocksGoGui";
     private const string ExpectedExeName = "ShadowsocksGoGui.exe";
+    private const string BackupDirName = "ShadowsocksGoGui.old";
+    private const string SwapDirName = "ShadowsocksGoGui.new";
     private const string ReleasesUrl = "https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases";
 
-    /// <summary>Upper bound for the downloaded archive; the real one is ~50 MB.</summary>
+    /// <summary>Upper bound for the downloaded archive; uncompressed portable packages are ~110 MB raw and ~30-45 MB compressed.</summary>
     private const long MaxArchiveBytes = 512L * 1024 * 1024;
 
-    /// <summary>Upper bound for the extracted executable.</summary>
-    private const long MaxExeBytes = 256L * 1024 * 1024;
+    /// <summary>Upper bound for any single extracted file.</summary>
+    private const long MaxExtractedFileBytes = 256L * 1024 * 1024;
+
+    /// <summary>Upper bound for the total extracted payload size.</summary>
+    private const long MaxExtractedTotalBytes = 384L * 1024 * 1024;
+
+    /// <summary>Upper bound for the number of files in a portable package.</summary>
+    private const int MaxExtractedFileCount = 64;
+
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
 
     // Must be declared before CurrentVersion: static field initializers run in textual
     // order, and ReadCurrentVersion -> ParseVersion reads this regex. When it lived at the
@@ -99,7 +114,7 @@ public static class AppUpdateService
         }
     }
 
-    /// <summary>Previous executable kept by the updater next to the current exe.</summary>
+    /// <summary>Legacy single-file executable backup kept next to the current exe by older updaters.</summary>
     public static string? OldBackupPath
     {
         get
@@ -112,31 +127,86 @@ public static class AppUpdateService
         }
     }
 
+    /// <summary>Previous portable build backup directory kept by the updater next to the current exe.</summary>
+    public static string? OldBackupDirectoryPath
+    {
+        get
+        {
+            var path = CurrentExecutablePath;
+            if (string.IsNullOrEmpty(path) ||
+                !string.Equals(Path.GetFileName(path), ExpectedExeName, StringComparison.OrdinalIgnoreCase))
+                return null;
+            var dir = Path.GetDirectoryName(path);
+            return string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, BackupDirName);
+        }
+    }
+
+    public static bool HasOldBackup =>
+        (OldBackupPath is { Length: > 0 } legacyFile && File.Exists(legacyFile)) ||
+        (OldBackupDirectoryPath is { Length: > 0 } backupDir && Directory.Exists(backupDir));
+
     /// <summary>
     /// Removes the previous-version backup after the new build has started successfully.
-    /// The updater overwrites this same path on every update, so it never creates duplicate names.
+    /// The updater overwrites these same backup paths on every update, so it never creates duplicate names.
     /// </summary>
     public static bool TryDeleteOldBackup(out string error)
     {
         error = "";
-        var path = OldBackupPath;
-        if (string.IsNullOrEmpty(path))
+        var path = CurrentExecutablePath;
+        if (string.IsNullOrEmpty(path) ||
+            !string.Equals(Path.GetFileName(path), ExpectedExeName, StringComparison.OrdinalIgnoreCase))
             return false;
 
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            error = ex.Message;
+        var dir = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(dir))
             return false;
-        }
+
+        return TryDeleteOldBackupsInDirectory(dir, out error);
     }
 
-    /// <summary>The portable single-file build can replace itself; dotnet-hosted debug runs cannot.</summary>
+    internal static bool TryDeleteOldBackupsInDirectory(string appDirectory, out string error)
+    {
+        error = "";
+        if (string.IsNullOrEmpty(appDirectory))
+            return false;
+
+        var legacyFile = Path.Combine(appDirectory, ExpectedExeName + ".old");
+        var backupDir = Path.Combine(appDirectory, BackupDirName);
+        var errors = new List<string>();
+
+        if (File.Exists(legacyFile))
+        {
+            try
+            {
+                File.Delete(legacyFile);
+            }
+            catch (Exception ex)
+            {
+                errors.Add(ex.Message);
+            }
+        }
+
+        if (Directory.Exists(backupDir))
+        {
+            try
+            {
+                Directory.Delete(backupDir, recursive: true);
+            }
+            catch (Exception ex)
+            {
+                errors.Add(ex.Message);
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            error = string.Join("; ", errors);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>The portable build can replace itself; dotnet-hosted debug runs cannot.</summary>
     public static bool CanSelfUpdate(out string reason)
     {
         reason = "";
@@ -264,13 +334,13 @@ public static class AppUpdateService
         var arch = (processArchitecture ?? RuntimeInformation.ProcessArchitecture) == Architecture.Arm64
             ? "arm64"
             : "x64";
-        var suffix = $"-windows-{arch}.tar.zst";
+        var suffix = $"-windows-{arch}-portable.tar.zst";
         var match = assets.FirstOrDefault(a => a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
         // Windows ARM64 can emulate x64 binaries, but x64 cannot run ARM64 binaries.
         if (string.IsNullOrEmpty(match.Name) && arch == "arm64")
         {
             match = assets.FirstOrDefault(a =>
-                a.Name.EndsWith("-windows-x64.tar.zst", StringComparison.OrdinalIgnoreCase));
+                a.Name.EndsWith("-windows-x64-portable.tar.zst", StringComparison.OrdinalIgnoreCase));
         }
         if (string.IsNullOrEmpty(match.Name))
             return;
@@ -296,7 +366,7 @@ public static class AppUpdateService
             throw new HttpRequestException("Could not read the latest release tag from GitHub.");
 
         var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
-        var assetName = $"ShadowsocksGoGui-{tag}-windows-{arch}.tar.zst";
+        var assetName = $"ShadowsocksGoGui-{tag}-windows-{arch}-portable.tar.zst";
         var release = new AppUpdateRelease
         {
             TagName = tag,
@@ -368,7 +438,7 @@ public static class AppUpdateService
             if (!await VerifyArchiveAsync(release, archivePath, ct))
                 return Fail(stagingDir, "SHA-256 verification failed.");
 
-            var staged = await ExtractExecutableAsync(archivePath, stagingDir, ct);
+            var staged = await ExtractPackageAsync(archivePath, stagingDir, ct);
             if (staged is null)
                 return Fail(stagingDir, "The archive did not contain ShadowsocksGoGui.exe.");
 
@@ -400,8 +470,8 @@ public static class AppUpdateService
     }
 
     /// <summary>
-    /// Starts a detached helper. It waits for this process to exit, backs up the old exe,
-    /// installs the staged exe and launches it again. Returns false if the helper cannot start.
+    /// Starts a detached helper. It waits for this process to exit, backs up the old files,
+    /// installs the staged portable package and launches it again. Returns false if the helper cannot start.
     /// </summary>
     public static bool StartUpdater(string stagedExePath, out string error)
     {
@@ -419,12 +489,16 @@ public static class AppUpdateService
         }
 
         var target = CurrentExecutablePath!;
-        var stagingDir = Path.GetDirectoryName(stagedExePath);
-        if (string.IsNullOrEmpty(stagingDir))
+        var payloadDir = Path.GetDirectoryName(stagedExePath);
+        if (string.IsNullOrEmpty(payloadDir))
         {
             error = "Invalid staging folder.";
             return false;
         }
+
+        var stagingDir = string.Equals(Path.GetFileName(payloadDir), "payload", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetDirectoryName(payloadDir) ?? payloadDir
+            : payloadDir;
 
         var scriptPath = Path.Combine(stagingDir, "apply-update.ps1");
         try
@@ -462,8 +536,10 @@ public static class AppUpdateService
             psi.ArgumentList.Add(Environment.ProcessId.ToString());
             psi.ArgumentList.Add("-Target");
             psi.ArgumentList.Add(target);
-            psi.ArgumentList.Add("-NewExe");
-            psi.ArgumentList.Add(stagedExePath);
+            psi.ArgumentList.Add("-PayloadDir");
+            psi.ArgumentList.Add(payloadDir);
+            psi.ArgumentList.Add("-StagingDir");
+            psi.ArgumentList.Add(stagingDir);
 
             using var process = Process.Start(psi);
             if (process is null)
@@ -721,46 +797,125 @@ public static class AppUpdateService
         }
     }
 
-    private static async Task<string?> ExtractExecutableAsync(string archivePath, string stagingDir, CancellationToken ct)
+    internal static async Task<string?> ExtractPackageAsync(string archivePath, string stagingDir, CancellationToken ct)
     {
         var tarPath = Path.Combine(stagingDir, "app.tar");
-        await using (var compressed = File.OpenRead(archivePath))
-        await using (var decompressor = new DecompressionStream(compressed))
-        await using (var tarStream = File.Create(tarPath))
-        {
-            // A few KB of zstd can expand into gigabytes; never trust the expanded size.
-            await AtomicFile.CopyAsync(decompressor, tarStream, MaxArchiveBytes, ct);
-        }
-
-        string? staged = null;
-        await using (var tar = File.OpenRead(tarPath))
-        using (var reader = new TarReader(tar))
-        {
-            TarEntry? entry;
-            while ((entry = await reader.GetNextEntryAsync(copyData: false, ct)) is not null)
-            {
-                if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
-                    continue;
-                if (!string.Equals(Path.GetFileName(entry.Name), ExpectedExeName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                staged = Path.Combine(stagingDir, ExpectedExeName);
-                await using var output = File.Create(staged);
-                if (entry.DataStream is not null)
-                    await AtomicFile.CopyAsync(entry.DataStream, output, MaxExeBytes, ct);
-                break;
-            }
-        }
+        var payloadDir = Path.Combine(stagingDir, "payload");
+        Directory.CreateDirectory(payloadDir);
+        var payloadRootWithSep = Path.GetFullPath(payloadDir) + Path.DirectorySeparatorChar;
 
         try
         {
-            File.Delete(tarPath);
+            await using (var compressed = File.OpenRead(archivePath))
+            await using (var decompressor = new DecompressionStream(compressed))
+            await using (var tarStream = File.Create(tarPath))
+            {
+                // A few KB of zstd can expand into gigabytes; never trust the expanded size.
+                await AtomicFile.CopyAsync(decompressor, tarStream, MaxArchiveBytes, ct);
+            }
+
+            string? stagedExe = null;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var fileCount = 0;
+            long totalExtractedBytes = 0;
+
+            await using (var tar = File.OpenRead(tarPath))
+            using (var reader = new TarReader(tar))
+            {
+                TarEntry? entry;
+                while ((entry = await reader.GetNextEntryAsync(copyData: false, ct)) is not null)
+                {
+                    if (entry.EntryType is TarEntryType.Directory or TarEntryType.GlobalExtendedAttributes)
+                        continue;
+
+                    if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
+                        throw new InvalidDataException($"Archive contains unsupported entry '{entry.Name}' ({entry.EntryType}).");
+
+                    if (!TryNormalizeFlatPackageFileName(entry.Name, out var fileName))
+                        throw new InvalidDataException($"Archive contains an unsafe or unsupported entry name '{entry.Name}'.");
+
+                    if (!seen.Add(fileName))
+                        throw new InvalidDataException($"Archive contains a duplicate entry '{fileName}'.");
+
+                    fileCount++;
+                    if (fileCount > MaxExtractedFileCount)
+                        throw new InvalidDataException($"Archive exceeds the {MaxExtractedFileCount}-file limit.");
+
+                    var destPath = Path.GetFullPath(Path.Combine(payloadDir, fileName));
+                    if (!destPath.StartsWith(payloadRootWithSep, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"Archive entry '{entry.Name}' escapes the staging directory.");
+
+                    var remainingTotal = MaxExtractedTotalBytes - totalExtractedBytes;
+                    if (remainingTotal <= 0)
+                        throw new InvalidDataException($"Archive exceeds the {AtomicFile.FormatByteLimit(MaxExtractedTotalBytes)} total limit.");
+
+                    var limit = Math.Min(MaxExtractedFileBytes, remainingTotal);
+                    await using (var output = File.Create(destPath))
+                    {
+                        if (entry.DataStream is not null)
+                            totalExtractedBytes += await AtomicFile.CopyAsync(entry.DataStream, output, limit, ct);
+                    }
+
+                    if (string.Equals(fileName, ExpectedExeName, StringComparison.OrdinalIgnoreCase))
+                        stagedExe = destPath;
+                }
+            }
+
+            return stagedExe is { Length: > 0 } && new FileInfo(stagedExe).Length > 0 ? stagedExe : null;
         }
-        catch
+        finally
         {
+            try
+            {
+                if (File.Exists(tarPath))
+                    File.Delete(tarPath);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    internal static bool TryNormalizeFlatPackageFileName(string? entryName, out string fileName)
+    {
+        fileName = "";
+        if (string.IsNullOrWhiteSpace(entryName))
+            return false;
+
+        var normalized = entryName.Replace('\\', '/');
+        while (normalized.StartsWith("./", StringComparison.Ordinal))
+            normalized = normalized[2..];
+
+        if (normalized.Length == 0 ||
+            normalized is "." or ".." ||
+            normalized.Contains('/') ||
+            normalized.Contains(':') ||
+            normalized.EndsWith('.') ||
+            normalized.EndsWith(' '))
+            return false;
+
+        if (normalized.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return false;
+
+        foreach (var ch in normalized)
+        {
+            if (ch < 0x20)
+                return false;
         }
 
-        return staged is { Length: > 0 } && new FileInfo(staged).Length > 0 ? staged : null;
+        var dot = normalized.IndexOf('.');
+        var stem = dot >= 0 ? normalized[..dot] : normalized;
+        if (ReservedDeviceNames.Contains(stem))
+            return false;
+
+        if (string.Equals(normalized, BackupDirName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(normalized, SwapDirName, StringComparison.OrdinalIgnoreCase) ||
+            normalized.EndsWith(".old", StringComparison.OrdinalIgnoreCase) ||
+            normalized.EndsWith(".new", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        fileName = normalized;
+        return true;
     }
 
     private static AppUpdateResult Fail(string stagingDir, string message)
@@ -848,15 +1003,16 @@ public static class AppUpdateService
     private static Version Normalize(Version v) =>
         new(v.Major, v.Minor, Math.Max(v.Build, 0), Math.Max(v.Revision, 0));
 
-    private const string UpdaterScript = """
+    internal const string UpdaterScript = """
 param(
     [Parameter(Mandatory = $true)][int]$ParentPid,
     [Parameter(Mandatory = $true)][string]$Target,
-    [Parameter(Mandatory = $true)][string]$NewExe
+    [Parameter(Mandatory = $true)][string]$PayloadDir,
+    [Parameter(Mandatory = $true)][string]$StagingDir,
+    [switch]$SkipLaunch
 )
 
 $ErrorActionPreference = 'Stop'
-$StagingDir = Split-Path -Parent $NewExe
 $LogPath = Join-Path $StagingDir 'update.log'
 
 function Write-UpdateLog([string]$Message) {
@@ -867,8 +1023,11 @@ function Write-UpdateLog([string]$Message) {
 
 $TargetDir = Split-Path -Parent $Target
 $ExpectedName = [System.IO.Path]::GetFileNameWithoutExtension($Target)
-$Backup = "$Target.old"
-$StagedSwap = "$Target.new"
+$ExpectedExe = [System.IO.Path]::GetFileName($Target)
+$BackupDir = Join-Path $TargetDir 'ShadowsocksGoGui.old'
+$LegacyBackup = "$Target.old"
+$SwapDir = Join-Path $TargetDir 'ShadowsocksGoGui.new'
+$replaced = $false
 $succeeded = $false
 
 try {
@@ -881,41 +1040,98 @@ try {
     }
     Start-Sleep -Milliseconds 600
 
-    Write-UpdateLog 'staging new executable next to target'
-    Copy-Item -LiteralPath $NewExe -Destination $StagedSwap -Force
+    $payloadFiles = @(Get-ChildItem -LiteralPath $PayloadDir -File)
+    if ($payloadFiles.Count -eq 0) {
+        throw 'No files found in staged payload directory.'
+    }
+    if (-not ($payloadFiles | Where-Object { $_.Name -ieq $ExpectedExe })) {
+        throw "Staged payload is missing $ExpectedExe."
+    }
 
-    $replaced = $false
+    Write-UpdateLog "staging $($payloadFiles.Count) file(s) next to target"
+    if (Test-Path -LiteralPath $SwapDir) {
+        Remove-Item -LiteralPath $SwapDir -Recurse -Force
+    }
+    [System.IO.Directory]::CreateDirectory($SwapDir) | Out-Null
+    foreach ($file in $payloadFiles) {
+        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $SwapDir $file.Name) -Force
+    }
+
     for ($i = 0; $i -lt 30; $i++) {
+        $backedUp = [System.Collections.Generic.List[string]]::new()
+        $placed = [System.Collections.Generic.List[string]]::new()
         try {
-            if (Test-Path -LiteralPath $Backup) {
-                Remove-Item -LiteralPath $Backup -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $LegacyBackup) {
+                Remove-Item -LiteralPath $LegacyBackup -Force -ErrorAction SilentlyContinue
             }
-            if (Test-Path -LiteralPath $Target) {
-                Move-Item -LiteralPath $Target -Destination $Backup -Force
+            if (Test-Path -LiteralPath $BackupDir) {
+                Remove-Item -LiteralPath $BackupDir -Recurse -Force
             }
-            Move-Item -LiteralPath $StagedSwap -Destination $Target -Force
+            [System.IO.Directory]::CreateDirectory($BackupDir) | Out-Null
+
+            foreach ($file in $payloadFiles) {
+                $dest = Join-Path $TargetDir $file.Name
+                if (Test-Path -LiteralPath $dest) {
+                    Move-Item -LiteralPath $dest -Destination (Join-Path $BackupDir $file.Name) -Force
+                    $backedUp.Add($file.Name)
+                }
+            }
+
+            foreach ($file in $payloadFiles) {
+                $swapFile = Join-Path $SwapDir $file.Name
+                $dest = Join-Path $TargetDir $file.Name
+                Move-Item -LiteralPath $swapFile -Destination $dest -Force
+                $placed.Add($file.Name)
+            }
+
             $replaced = $true
             break
         } catch {
-            if (-not (Test-Path -LiteralPath $Target) -and (Test-Path -LiteralPath $Backup)) {
-                try { Move-Item -LiteralPath $Backup -Destination $Target -Force } catch { }
+            for ($k = $placed.Count - 1; $k -ge 0; $k--) {
+                $name = $placed[$k]
+                $dest = Join-Path $TargetDir $name
+                $swapFile = Join-Path $SwapDir $name
+                try {
+                    if (Test-Path -LiteralPath $dest) {
+                        Move-Item -LiteralPath $dest -Destination $swapFile -Force
+                    }
+                } catch { }
+            }
+            for ($k = $backedUp.Count - 1; $k -ge 0; $k--) {
+                $name = $backedUp[$k]
+                $backupFile = Join-Path $BackupDir $name
+                $dest = Join-Path $TargetDir $name
+                try {
+                    if (Test-Path -LiteralPath $backupFile) {
+                        Move-Item -LiteralPath $backupFile -Destination $dest -Force
+                    }
+                } catch { }
             }
             Start-Sleep -Milliseconds 500
         }
     }
-    if (-not $replaced) { throw 'Could not replace the executable after 30 attempts.' }
+    if (-not $replaced) { throw 'Could not replace the application files after 30 attempts.' }
 
-    Write-UpdateLog 'executable replaced; starting new version'
-    Start-Process -FilePath $Target -WorkingDirectory $TargetDir
-    Write-UpdateLog 'new version started'
+    if (-not $SkipLaunch) {
+        Write-UpdateLog 'application files replaced; starting new version'
+        Start-Process -FilePath $Target -WorkingDirectory $TargetDir
+        Write-UpdateLog 'new version started'
+    } else {
+        Write-UpdateLog 'application files replaced; skipping launch'
+    }
     $succeeded = $true
 } catch {
     Write-UpdateLog ("ERROR: " + $_.Exception.Message)
     try {
-        if (-not (Test-Path -LiteralPath $Target) -and (Test-Path -LiteralPath $Backup)) {
-            Move-Item -LiteralPath $Backup -Destination $Target -Force
+        if (Test-Path -LiteralPath $BackupDir) {
+            foreach ($backupFile in @(Get-ChildItem -LiteralPath $BackupDir -File)) {
+                $dest = Join-Path $TargetDir $backupFile.Name
+                if (-not (Test-Path -LiteralPath $dest) -or $replaced) {
+                    Move-Item -LiteralPath $backupFile.FullName -Destination $dest -Force
+                }
+            }
         }
-        if (Test-Path -LiteralPath $Target) {
+        if (-not $SkipLaunch -and (Test-Path -LiteralPath $Target)) {
             Start-Process -FilePath $Target -WorkingDirectory $TargetDir
         }
     } catch {
@@ -923,12 +1139,12 @@ try {
     }
 } finally {
     Start-Sleep -Milliseconds 1200
-    try { if (Test-Path -LiteralPath $StagedSwap) { Remove-Item -LiteralPath $StagedSwap -Force -ErrorAction SilentlyContinue } } catch { }
-    try { Remove-Item -LiteralPath $NewExe -Force -ErrorAction SilentlyContinue } catch { }
+    try { if (Test-Path -LiteralPath $SwapDir) { Remove-Item -LiteralPath $SwapDir -Recurse -Force -ErrorAction SilentlyContinue } } catch { }
+    try { if (Test-Path -LiteralPath $PayloadDir) { Remove-Item -LiteralPath $PayloadDir -Recurse -Force -ErrorAction SilentlyContinue } } catch { }
     try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
     if ($succeeded) {
         try { Remove-Item -LiteralPath $LogPath -Force -ErrorAction SilentlyContinue } catch { }
-        try { Remove-Item -LiteralPath $StagingDir -Force -ErrorAction SilentlyContinue } catch { }
+        try { Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
     }
 }
 """;

@@ -47,7 +47,7 @@ jobs:
         with:
           dotnet-version: "11.0.x"
 
-      - name: Publish self-contained executable
+      - name: Publish self-contained portable build
         shell: bash
         run: |
           set -euo pipefail
@@ -59,8 +59,8 @@ jobs:
             -r "${{ matrix.rid }}" \
             --self-contained true \
             -p:PublishSingleFile=true \
-            -p:IncludeNativeLibrariesForSelfExtract=true \
-            -p:EnableCompressionInSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=false \
+            -p:EnableCompressionInSingleFile=false \
             -p:DebugType=None \
             -p:DebugSymbols=false \
             -p:Version="$version" \
@@ -119,10 +119,11 @@ jobs:
             src="artifacts/build-$rid"
             outdir="stage/$rid"
             mkdir -p "$outdir"
-            cp "$src/$exe" "$outdir/$exe"
+            cp -a "$src"/. "$outdir/"
+            find "$outdir" -type f -name '*.pdb' -delete
             chmod +x "$outdir/$exe"
-            tar -cf "stage/$rid.tar" -C "$outdir" "$exe"
-            zstd -19 -T0 -f "stage/$rid.tar" -o "$assets/ShadowsocksGoGui-${safe_tag}-${platform}.tar.zst"
+            ( cd "$outdir" && LC_ALL=C tar -cf "$GITHUB_WORKSPACE/stage/$rid.tar" -- * )
+            zstd -19 -T0 -f "stage/$rid.tar" -o "$assets/ShadowsocksGoGui-${safe_tag}-${platform}-portable.tar.zst"
           done
 
           rm -f "$assets/SHA256SUMS.txt"

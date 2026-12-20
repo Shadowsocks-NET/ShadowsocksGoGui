@@ -597,20 +597,19 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// The updater overwrites the same .old path every time; remove it once the new
-    /// executable has stayed up long enough to be considered a successful start.
+    /// The updater overwrites the same backup path every time; remove it once the new
+    /// build has stayed up long enough to be considered a successful start.
     /// </summary>
     private async Task CleanupOldBackupAsync()
     {
         await Task.Delay(TimeSpan.FromSeconds(4));
-        var backup = AppUpdateService.OldBackupPath;
-        if (string.IsNullOrEmpty(backup) || !File.Exists(backup))
+        if (!AppUpdateService.HasOldBackup)
             return;
 
         if (AppUpdateService.TryDeleteOldBackup(out var error))
-            Diag.Log($"MainWindow: removed old update backup '{backup}'");
+            Diag.Log("MainWindow: removed old update backup");
         else
-            Diag.Log($"MainWindow: could not remove old update backup '{backup}': {error}");
+            Diag.Log($"MainWindow: could not remove old update backup: {error}");
     }
 
     private async Task RefreshCoreStatusAsync()
