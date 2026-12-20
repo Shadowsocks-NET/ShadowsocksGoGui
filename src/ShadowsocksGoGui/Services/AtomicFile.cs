@@ -45,6 +45,43 @@ internal static class AtomicFile
         }
     }
 
+    /// <summary>Writes raw bytes to a temporary file and swaps it in atomically.</summary>
+    public static void WriteAllBytes(string path, ReadOnlySpan<byte> data, bool keepBackup = true)
+    {
+        var full = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        var temp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        lock (Gate)
+        {
+            try
+            {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    BufferSize = 64 * 1024,
+                };
+                if (!OperatingSystem.IsWindows())
+                    options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+                using (var stream = new FileStream(temp, options))
+                {
+                    stream.Write(data);
+                    stream.Flush(flushToDisk: true);
+                }
+                ReplaceCore(temp, full, keepBackup ? full + ".bak" : null);
+            }
+            finally
+            {
+                TryDelete(temp);
+            }
+        }
+    }
+
     private static void WriteTempDurable(string tempPath, string text)
     {
         var options = new FileStreamOptions

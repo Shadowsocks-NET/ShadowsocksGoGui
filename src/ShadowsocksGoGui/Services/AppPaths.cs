@@ -40,6 +40,8 @@ public static class AppPaths
     public static string RulesDir => Path.Combine(DataRoot, "rules");
     public static string DomainRulesDir => Path.Combine(RulesDir, "domains");
     public static string PrefixRulesDir => Path.Combine(RulesDir, "prefixes");
+    public static string GeoIpDir => Path.Combine(RulesDir, "geoip");
+    public static string GeoIpDbFile => Path.Combine(GeoIpDir, "Country.mmdb");
     public static string SubscriptionsDir => Path.Combine(DataRoot, "subscriptions");
     public static string CoreDir => Path.Combine(DataRoot, "core");
     public static string LogsDir => Path.Combine(DataRoot, "logs");
@@ -64,7 +66,7 @@ public static class AppPaths
     public static void EnsureCreated()
     {
         var root = DataRoot;
-        string[] dirs = [root, ProfilesDir, RulesDir, DomainRulesDir, PrefixRulesDir, SubscriptionsDir, CoreDir, LogsDir, CoreLogsDir];
+        string[] dirs = [root, ProfilesDir, RulesDir, DomainRulesDir, PrefixRulesDir, GeoIpDir, SubscriptionsDir, CoreDir, LogsDir, CoreLogsDir];
 
         lock (EnsureGate)
         {

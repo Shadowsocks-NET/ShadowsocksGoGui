@@ -267,12 +267,20 @@ public static class Dialogs
         var nameBox = new TextBox { Classes = { "field" }, PlaceholderText = kind == "domain" ? "my-domains" : "my-prefixes" };
         var error = ErrorLabel();
         BindClearError(nameBox, error);
-        var formats = new[]
-        {
-            ("auto", "choice.ruleFormat.auto"),
-            (kind == "domain" ? "v2ray" : "cidr", kind == "domain" ? "choice.ruleFormat.v2ray" : "choice.ruleFormat.cidr"),
-            ("ssgo", "choice.ruleFormat.ssgo"),
-        };
+        var formats = kind == "prefix"
+            ? new[]
+            {
+                ("auto", "choice.ruleFormat.auto"),
+                ("cidr", "choice.ruleFormat.cidr"),
+                ("ssgo", "choice.ruleFormat.ssgo"),
+            }
+            : new[]
+            {
+                ("auto", "choice.ruleFormat.auto"),
+                ("gob", "choice.ruleFormat.gob"),
+                ("v2ray", "choice.ruleFormat.v2ray"),
+                ("ssgo", "choice.ruleFormat.ssgo"),
+            };
         var combo = new ComboBox { Classes = { "field" }, SelectedIndex = 0 };
         foreach (var (_, key) in formats)
             combo.Items.Add(Loc.T(key));
@@ -311,7 +319,7 @@ public static class Dialogs
         var urlBox = new TextBox { Text = url, Classes = { "field" }, PlaceholderText = Loc.T("rules.sourcePlaceholder") };
         var formatItems = kind == "prefix"
             ? new[] { ("auto", "choice.ruleFormat.auto"), ("cidr", "choice.ruleFormat.cidr"), ("ssgo", "choice.ruleFormat.ssgo") }
-            : new[] { ("auto", "choice.ruleFormat.auto"), ("v2ray", "choice.ruleFormat.v2ray"), ("ssgo", "choice.ruleFormat.ssgo") };
+            : new[] { ("auto", "choice.ruleFormat.auto"), ("gob", "choice.ruleFormat.gob"), ("v2ray", "choice.ruleFormat.v2ray"), ("ssgo", "choice.ruleFormat.ssgo") };
         var combo = new ComboBox { Classes = { "field" } };
         var selectedIndex = 0;
         for (var i = 0; i < formatItems.Length; i++)

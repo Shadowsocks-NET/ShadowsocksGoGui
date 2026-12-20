@@ -914,7 +914,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
                 var info = RuleSetService.Find("domain", name);
                 if (info is null)
                     continue;
-                cfg.Router.DomainSets.Add(new DomainSetConfig { Name = name, Path = info.Path });
+                cfg.Router.DomainSets.Add(new DomainSetConfig { Name = name, Type = info.DomainSetType, Path = info.Path });
                 addedDomain++;
             }
 

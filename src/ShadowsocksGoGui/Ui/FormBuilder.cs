@@ -1346,7 +1346,7 @@ public sealed class FormBuilder
             var info = RuleSetService.Find("domain", name);
             if (info is null)
                 return false;
-            cfg.Router.DomainSets.Add(new DomainSetConfig { Name = name, Path = info.Path });
+            cfg.Router.DomainSets.Add(new DomainSetConfig { Name = name, Type = info.DomainSetType, Path = info.Path });
         }
         else
         {
@@ -1806,7 +1806,7 @@ public sealed class FormBuilder
                 var used = list.Cast<DomainSetConfig>().Select(s => s.Name).ToHashSet();
                 var available = RuleSetService.ForKind("domain").FirstOrDefault(s => !used.Contains(s.Name));
                 var name = available?.Name ?? FormBuilder.UniqueName(list, "domains");
-                list.Add(new DomainSetConfig { Name = name, Path = available?.Path ?? "" });
+                list.Add(new DomainSetConfig { Name = name, Type = available?.DomainSetType ?? "", Path = available?.Path ?? "" });
             }
             else
             {
@@ -1861,34 +1861,43 @@ public sealed class FormBuilder
         };
 
         var library = new ComboBox { Classes = { "field" }, MinWidth = 140 };
-        var libs = RuleSetService.ForKind(kind).Select(s => new ComboBoxItem { Content = s.Name, Tag = s.Path }).ToList();
+        var libs = RuleSetService.ForKind(kind).Select(s => new ComboBoxItem { Content = s.Name, Tag = s }).ToList();
         library.ItemsSource = libs;
         var currentPath = pathBox.Text ?? "";
-        var matched = libs.FirstOrDefault(i => string.Equals((string?)i.Tag, currentPath, StringComparison.OrdinalIgnoreCase));
+        var matched = libs.FirstOrDefault(i => i.Tag is RuleSetInfo info && string.Equals(info.Path, currentPath, StringComparison.OrdinalIgnoreCase));
         var lastLibrarySelection = matched;
         updating = true;
         if (matched is not null)
             library.SelectedItem = matched;
         updating = false;
         library.PlaceholderText = Loc.T("rules.catalog");
+        ComboBox? typeComboRef = null;
         library.SelectionChanged += (_, _) =>
         {
             if (updating)
                 return;
             var item = library.SelectedItem as ComboBoxItem;
-            if (item is null || ReferenceEquals(item, lastLibrarySelection))
+            if (item is null || ReferenceEquals(item, lastLibrarySelection) || item.Tag is not RuleSetInfo info)
                 return;
             lastLibrarySelection = item;
-            var name = item.Content?.ToString() ?? "";
-            var path = (string?)item.Tag ?? "";
-            if (name == GetName(set) && path == GetPath(set))
+            var name = info.Name;
+            var path = info.Path;
+            var domainType = set is DomainSetConfig ? info.DomainSetType : null;
+            if (name == GetName(set) && path == GetPath(set) &&
+                (set is not DomainSetConfig existingDs || existingDs.Type == domainType))
+            {
                 return;
+            }
             updating = true;
             nameBox.Text = name;
             pathBox.Text = path;
+            if (set is DomainSetConfig ds && domainType is not null && typeComboRef?.ItemsSource is IEnumerable<ComboBoxItem> typeItemsList)
+                typeComboRef.SelectedItem = typeItemsList.FirstOrDefault(t => (string?)t.Tag == domainType);
             updating = false;
             nameProp.SetValue(set, name);
             pathProp.SetValue(set, path);
+            if (set is DomainSetConfig dsUpdate && domainType is not null)
+                dsUpdate.Type = domainType;
             router.RaiseAnyChanged();
             ChoiceHub.Notify();
         };
@@ -1950,6 +1959,7 @@ public sealed class FormBuilder
         if (set is DomainSetConfig domainSet)
         {
             var typeCombo = new ComboBox { Classes = { "field" }, MinWidth = 96, Margin = new Thickness(6, 0, 0, 0) };
+            typeComboRef = typeCombo;
             var typeItems = new[] { "", "text", "gob" }
                 .Select(v => new ComboBoxItem { Content = Loc.Choice("domainSetType", v), Tag = v })
                 .ToList();
