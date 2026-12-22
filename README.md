@@ -6,6 +6,13 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.7.0-rc.1 (Pre-release)
+
+- **Full trimming, ReadyToRun & zero-reflection architecture**: enabled `PublishTrimmed=true` and `PublishReadyToRun` in build/release workflows (`osx-x64` cross-build remains without R2R), disabled reflection-based JSON serialization (`JsonSerializerIsReflectionEnabledByDefault=false`), enabled `IsTrimmable=true`, `TrimMode=full`, compiled bindings, and trim/runtime feature switches, and removed `CommunityToolkit.Mvvm`.
+- **Source-generated JSON, typed metadata & span helpers**: added `CfgMetadata`, `AppJsonContext`, and `HostPort` to eliminate runtime reflection across config serialization, validation, and `FormBuilder` binding, and adopted `GeneratedRegex` and `SearchValues` across log filtering and update parsing.
+- **Performance, security & UI improvements**: single-pass SHA-256 copy hashing in `AtomicFile`, immediate startup crash detection in `CoreService`, HTTPS-to-HTTP redirect downgrade abort and bounded route pool in `SafeHttp`, ECH key redaction and O(1) ancestor lookup in `ConfigDiff`, bounded burst handling in `HomePage` logs, and shared list-item styles.
+- **Dependency upgrades**: updated Avalonia to `12.2.2`, `System.Security.Cryptography.ProtectedData` to `11.0.1`, `Microsoft.NET.Test.Sdk` to `18.13.0`, and `xunit.runner.visualstudio` to `4.0.2`.
+
 ## What's new in v1.6.7
 
 - **Single-pass streaming `.tar.zst` extraction & zero-copy in-place self-update**: kept `*-portable.tar.zst` uniformly across all platforms (compatible with v1.6.6 self-updates and directly extractable in one step on Windows 11 File Explorer), while upgrading both `AppUpdateService` and `CoreService` to stream `DecompressionStream` directly into `TarReader` via `BoundedReadStream` with zero intermediate `.tar` file written to disk. GUI self-updates also extract directly into `ShadowsocksGoGui.new` next to the app so the updater performs an in-place same-volume rename without copying extracted files a second time.
