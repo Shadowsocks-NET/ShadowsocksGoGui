@@ -44,11 +44,11 @@ jobs:
             exe: ShadowsocksGoGui
             aot: false
             r2r: false
-          - os: macos-latest
+          - os: ubuntu-latest
             rid: osx-arm64
             exe: ShadowsocksGoGui
             aot: false
-            r2r: true
+            r2r: false
 
     steps:
       - name: Check out release tag
