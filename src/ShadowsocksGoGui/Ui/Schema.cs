@@ -1,6 +1,6 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using ShadowsocksGoGui.Models;
 
 namespace ShadowsocksGoGui.Ui;
@@ -875,7 +875,7 @@ public static class Schema
         Groups = new[] { new GroupSpec { Fields = new[] { F("enabled") } } },
     };
 
-    private static readonly Dictionary<Type, TypeSpec> ByType = new()
+    internal static readonly FrozenDictionary<Type, TypeSpec> ByType = new Dictionary<Type, TypeSpec>
     {
         [typeof(ServerConfig)] = Server,
         [typeof(ClientConfig)] = Client,
@@ -903,11 +903,11 @@ public static class Schema
         [typeof(CertConfig)] = Cert,
         [typeof(X509PoolConfig)] = Pool,
         [typeof(StatsConfig)] = Stats,
-        [typeof(DomainSetConfig)] = new TypeSpec { Key = "domainSet", Groups = new[] { new GroupSpec { Fields = new[] { F("name"), Choice("type", DomainSetTypes, "domainSetType"), new FieldSpec { Prop = "path", Kind = FieldKind.Path } } } } },
-        [typeof(PrefixSetConfig)] = new TypeSpec { Key = "prefixSet", Groups = new[] { new GroupSpec { Fields = new[] { F("name"), new FieldSpec { Prop = "path", Kind = FieldKind.Path } } } } },
-    };
+        [typeof(DomainSetConfig)] = new TypeSpec { Key = "domainSet", Groups = [new GroupSpec { Fields = [F("name"), Choice("type", DomainSetTypes, "domainSetType"), new FieldSpec { Prop = "path", Kind = FieldKind.Path }] }] },
+        [typeof(PrefixSetConfig)] = new TypeSpec { Key = "prefixSet", Groups = [new GroupSpec { Fields = [F("name"), new FieldSpec { Prop = "path", Kind = FieldKind.Path }] }] },
+    }.ToFrozenDictionary();
 
-    private static readonly Dictionary<string, TypeSpec> ByKey = new()
+    private static readonly FrozenDictionary<string, TypeSpec> ByKey = new Dictionary<string, TypeSpec>(StringComparer.Ordinal)
     {
         ["server"] = Server,
         ["client"] = Client,
@@ -935,7 +935,7 @@ public static class Schema
         ["cert"] = Cert,
         ["pool"] = Pool,
         ["stats"] = Stats,
-    };
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 
     public static TypeSpec For(Type type) => ByType.TryGetValue(type, out var spec) ? spec : new TypeSpec { Key = type.Name };
 

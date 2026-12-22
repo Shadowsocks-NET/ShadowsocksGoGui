@@ -1,9 +1,13 @@
 using System;
+using System.Buffers;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace ShadowsocksGoGui.Services;
 
@@ -15,16 +19,48 @@ public static class AppPaths
 
     public static string DataRoot => _dataRootOverride ?? DefaultDataRoot;
 
-    private static readonly object EnsureGate = new();
-    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Lock EnsureGate = new();
+
+    internal static readonly FrozenSet<string> ReservedDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "CON", "PRN", "AUX", "NUL",
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    internal static readonly SearchValues<char> InvalidFileNameChars = BuildInvalidFileNameChars();
 
     private static string? _dataRootOverride;
     private static string? _ensuredRoot;
+
+    private static SearchValues<char> BuildInvalidFileNameChars()
+    {
+        var set = new HashSet<char>(Path.GetInvalidFileNameChars());
+        for (var c = '\0'; c < 0x20; c++)
+            set.Add(c);
+        foreach (var c in "<>:\"/\\|?*")
+            set.Add(c);
+        return SearchValues.Create([.. set]);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static class WindowsSidCache
+    {
+        public static readonly SecurityIdentifier? CurrentUser = ReadCurrentUser();
+
+        private static SecurityIdentifier? ReadCurrentUser()
+        {
+            try
+            {
+                using var identity = WindowsIdentity.GetCurrent();
+                return identity.User;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
 
     /// <summary>Redirects every data path to a temporary root so storage tests never touch the real user profile.</summary>
     internal static void UseDataRootForTests(string? root)
@@ -67,6 +103,7 @@ public static class AppPaths
     {
         var root = DataRoot;
         string[] dirs = [root, ProfilesDir, RulesDir, DomainRulesDir, PrefixRulesDir, GeoIpDir, SubscriptionsDir, CoreDir, LogsDir, CoreLogsDir];
+        var scheduleHarden = false;
 
         lock (EnsureGate)
         {
@@ -82,19 +119,26 @@ public static class AppPaths
             if (!alreadyEnsured)
             {
                 _ensuredRoot = root;
-                HardenExistingFiles();
+                scheduleHarden = _dataRootOverride is null;
             }
+        }
+
+        if (scheduleHarden)
+        {
+            var capturedDirs = new[] { ProfilesDir, SubscriptionsDir, RulesDir, LogsDir };
+            var settingsFile = SettingsFile;
+            _ = Task.Run(() => HardenExistingFiles(capturedDirs, settingsFile));
         }
     }
 
     /// <summary>
     /// Existing files keep the ACL they inherited when they were created. Apply the
-    /// current-user-only rule to every secret-bearing file once per process. Core
-    /// binaries are excluded so Unix execute bits are not stripped.
+    /// current-user-only rule to every secret-bearing file asynchronously once per process
+    /// so startup never stalls on dozens of ACL syscalls.
     /// </summary>
-    private static void HardenExistingFiles()
+    private static void HardenExistingFiles(string[] dirs, string settingsFile)
     {
-        foreach (var dir in new[] { ProfilesDir, SubscriptionsDir, RulesDir, LogsDir })
+        foreach (var dir in dirs)
         {
             try
             {
@@ -106,8 +150,8 @@ public static class AppPaths
             }
         }
 
-        if (File.Exists(SettingsFile))
-            RestrictFile(SettingsFile);
+        if (File.Exists(settingsFile))
+            RestrictFile(settingsFile);
     }
 
     /// <summary>
@@ -151,16 +195,12 @@ public static class AppPaths
         }
     }
 
-    // Remove inherited ACEs (e.g. "Users: read") and grant only the current account.
-    // This matters on Windows because the file otherwise inherits the profile's ACL and
-    // any backup/roaming agent running as the same user can read the PSKs.
     [SupportedOSPlatform("windows")]
     private static void RestrictWindowsDirectory(string path)
     {
         try
         {
-            using var identity = WindowsIdentity.GetCurrent();
-            if (identity.User is not { } user)
+            if (WindowsSidCache.CurrentUser is not { } user)
                 return;
             var security = new DirectorySecurity();
             security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -183,8 +223,7 @@ public static class AppPaths
     {
         try
         {
-            using var identity = WindowsIdentity.GetCurrent();
-            if (identity.User is not { } user)
+            if (WindowsSidCache.CurrentUser is not { } user)
                 return;
             var security = new FileSecurity();
             security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -201,26 +240,39 @@ public static class AppPaths
 
     public static string SanitizeFileName(string name)
     {
-        var invalid = Path.GetInvalidFileNameChars();
-        var chars = (name ?? "").Trim().ToCharArray();
-        for (var i = 0; i < chars.Length; i++)
-        {
-            var c = chars[i];
-            if (c < 0x20 || c is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*' ||
-                Array.IndexOf(invalid, c) >= 0)
-            {
-                chars[i] = '-';
-            }
-        }
-        var s = new string(chars).Trim().TrimEnd('.', ' ');
-        if (s.Length > 120)
-            s = s[..120].TrimEnd('.', ' ');
-        if (s.Length == 0)
+        var input = (name ?? "").AsSpan().Trim();
+        if (input.IsEmpty)
             return "profile";
-        var dot = s.IndexOf('.');
-        var stem = dot >= 0 ? s[..dot] : s;
-        if (ReservedDeviceNames.Contains(stem))
-            s = "_" + s;
-        return s;
+
+        char[]? rented = null;
+        var buffer = input.Length <= 256
+            ? stackalloc char[input.Length]
+            : (rented = ArrayPool<char>.Shared.Rent(input.Length)).AsSpan(0, input.Length);
+        try
+        {
+            for (var i = 0; i < input.Length; i++)
+            {
+                var c = input[i];
+                buffer[i] = InvalidFileNameChars.Contains(c) ? '-' : c;
+            }
+
+            var cleaned = buffer.Trim().TrimEnd(". ");
+            if (cleaned.Length > 120)
+                cleaned = cleaned.Slice(0, 120).TrimEnd(". ");
+            if (cleaned.IsEmpty)
+                return "profile";
+
+            var dot = cleaned.IndexOf('.');
+            var stem = dot >= 0 ? cleaned.Slice(0, dot) : cleaned;
+            var s = new string(cleaned);
+            if (ReservedDeviceNames.Contains(stem.ToString()))
+                return "_" + s;
+            return s;
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<char>.Shared.Return(rented);
+        }
     }
 }

@@ -1,5 +1,7 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace ShadowsocksGoGui.Services;
 
@@ -14,6 +16,7 @@ public sealed record CoreLogHintMatch(
 /// <summary>
 /// Matches raw or stamped shadowsocks-go log lines against known upstream log messages and
 /// underlying Go/ss2022/DNS/router errors to produce concise, localized troubleshooting hints.
+/// Uses a SIMD <see cref="SearchValues{T}"/> pre-filter so non-matching lines exit in one pass.
 /// </summary>
 public static class CoreLogHint
 {
@@ -163,17 +166,22 @@ public static class CoreLogHint
                 "Failed to write packet to natConn",
                 "Failed to read packet from natConn",
                 "Failed to batch write packets to natConn",
-                "Failed to batch read packets from natConn",
+                "Failed to batch read packets to natConn",
             ]),
     ];
+
+    private static readonly SearchValues<string> AllPrimaryTriggers = SearchValues.Create(
+        Rules.SelectMany(static r => r.AnyOf).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+        StringComparison.OrdinalIgnoreCase);
 
     public static CoreLogHintMatch? Match(string line)
     {
         if (string.IsNullOrWhiteSpace(line))
             return null;
 
-        if (line.Contains("[gui] ", StringComparison.OrdinalIgnoreCase) ||
-            line.Contains("[core] ", StringComparison.OrdinalIgnoreCase))
+        var span = line.AsSpan();
+        if (span.Contains("[gui] ", StringComparison.OrdinalIgnoreCase) ||
+            span.Contains("[core] ", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -181,11 +189,14 @@ public static class CoreLogHint
         if (CoreLogFilter.IsExplicitInfoOrDebug(line))
             return null;
 
+        if (!span.ContainsAny(AllPrimaryTriggers))
+            return null;
+
         foreach (var rule in Rules)
         {
-            if (!ContainsAny(line, rule.AnyOf))
+            if (!ContainsAny(span, rule.AnyOf))
                 continue;
-            if (rule.AlsoAnyOf is not null && !ContainsAny(line, rule.AlsoAnyOf))
+            if (rule.AlsoAnyOf is not null && !ContainsAny(span, rule.AlsoAnyOf))
                 continue;
             return rule.Match;
         }
@@ -205,7 +216,7 @@ public static class CoreLogHint
         return null;
     }
 
-    private static bool ContainsAny(string text, string[] patterns)
+    private static bool ContainsAny(ReadOnlySpan<char> text, string[] patterns)
     {
         foreach (var pattern in patterns)
         {

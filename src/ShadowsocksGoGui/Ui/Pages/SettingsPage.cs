@@ -214,7 +214,7 @@ public sealed class SettingsPage : UserControl, IDisposable
     private Control BuildCoreCard()
     {
         var browse = UiKit.Button("ui.browse", () => _ = BrowseCoreAsync(), "ghost");
-        var detect = UiKit.Button("settings.checkNow", () => _ = DetectAsync(), "ghost");
+        var detect = UiKit.Button("settings.autoDetect", () => _ = DetectAsync(), "ghost");
         var pathRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
         Grid.SetColumn(_corePath, 0);
         Grid.SetColumn(browse, 1);
@@ -286,7 +286,7 @@ public sealed class SettingsPage : UserControl, IDisposable
         body.Children.Add(UiKit.SectionHeader("settings.appUpdate", "settings.appUpdateHint"));
         body.Children.Add(top);
         body.Children.Add(UiKit.Separator());
-        body.Children.Add(UiKit.Link(Loc.T("settings.openReleases"), () => OpenUrl(AppUpdateService.ReleasesPageUrl)));
+        body.Children.Add(UiKit.Link(Loc.T("settings.openReleases"), () => AppHost.OpenHttpsUrl(AppUpdateService.ReleasesPageUrl)));
         return UiKit.Card(body);
     }
 
@@ -644,7 +644,7 @@ public sealed class SettingsPage : UserControl, IDisposable
         body.Children.Add(UiKit.SectionHeader("settings.about"));
         body.Children.Add(UiKit.Caption(Loc.T("settings.aboutText")));
         body.Children.Add(UiKit.Caption(Loc.T("settings.license")));
-        body.Children.Add(UiKit.Link("github.com/database64128/shadowsocks-go", () => OpenUrl("https://github.com/database64128/shadowsocks-go")));
+        body.Children.Add(UiKit.Link("github.com/database64128/shadowsocks-go", () => AppHost.OpenHttpsUrl("https://github.com/database64128/shadowsocks-go")));
         return UiKit.Card(body);
     }
 
@@ -661,12 +661,12 @@ public sealed class SettingsPage : UserControl, IDisposable
         {
             Title = Loc.T("settings.corePath"),
             AllowMultiple = false,
-            FileTypeFilter = new[]
-            {
-                new FilePickerFileType("Executable") { Patterns = OperatingSystem.IsWindows() ? new[] { "*.exe" } : new[] { "*" } },
-            },
+            FileTypeFilter =
+            [
+                new FilePickerFileType("Executable") { Patterns = OperatingSystem.IsWindows() ? ["*.exe"] : ["*"] },
+            ],
         });
-        if (files.Count == 0)
+        if (_disposed || files.Count == 0)
             return;
         _corePath.Text = files[0].TryGetLocalPath() ?? files[0].Path.ToString();
     }
@@ -676,10 +676,12 @@ public sealed class SettingsPage : UserControl, IDisposable
         var found = CoreService.LocateExecutable(AppHost.Settings);
         if (found.Length == 0)
         {
-            if (Window is not null)
+            if (!_disposed && Window is not null)
                 await Dialogs.InfoAsync(Window, Loc.T("settings.coreMissing"), Loc.T("home.coreHint"));
             return;
         }
+        if (_disposed)
+            return;
         _corePath.Text = found;
         await RefreshVersionAsync();
     }
@@ -701,18 +703,18 @@ public sealed class SettingsPage : UserControl, IDisposable
         if (core.Length == 0)
         {
             _versionText.Text = Loc.T("settings.coreMissing");
-            _versionText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+            _versionText.Foreground = UiKit.DangerSolidBrush;
             return;
         }
         _versionText.Text = Loc.T("settings.detecting");
-        _versionText.Foreground = new SolidColorBrush(UiKit.SecondaryColor);
+        _versionText.Foreground = UiKit.SecondaryBrush;
         var version = await CoreService.GetVersionAsync(core, cts.Token);
         if (_disposed || cts.IsCancellationRequested)
             return;
         _versionText.Text = version.Length == 0
-            ? Loc.F("settings.coreVersion") + ": ?"
-            : Loc.F("settings.coreVersion") + ": " + version;
-        _versionText.Foreground = new SolidColorBrush(Color.Parse(version.Length == 0 ? "#D97706" : "#16A34A"));
+            ? Loc.T("settings.coreVersion") + ": ?"
+            : Loc.T("settings.coreVersion") + ": " + version;
+        _versionText.Foreground = version.Length == 0 ? UiKit.WarningSolidBrush : UiKit.SuccessSolidBrush;
     }
 
     private async Task CheckUpdateAsync()
@@ -728,29 +730,29 @@ public sealed class SettingsPage : UserControl, IDisposable
             if (_disposed)
                 return;
             _updateText.Text = Loc.T("ui.loading");
-            _updateText.Foreground = new SolidColorBrush(UiKit.SecondaryColor);
+            _updateText.Foreground = UiKit.SecondaryBrush;
             _release = await CoreService.CheckLatestReleaseAsync(version, _appUpdateCts.Token);
             if (_disposed)
                 return;
             if (_release is null)
             {
                 _updateText.Text = Loc.F("settings.updateFailed", "GitHub API request failed");
-                _updateText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+                _updateText.Foreground = UiKit.DangerSolidBrush;
                 return;
             }
 
-            var details = Loc.F("settings.latestVersion") + ": " + _release.TagName +
+            var details = Loc.T("settings.latestVersion") + ": " + _release.TagName +
                           (_release.AssetName is { } an ? " · " + an : "");
             if (_release.HasUpdate)
             {
                 _updateText.Text = Loc.F("settings.updateAvailable", _release.TagName) + "\n" + details;
-                _updateText.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+                _updateText.Foreground = UiKit.WarningSolidBrush;
                 _download.IsEnabled = _release.AssetUrl is not null;
             }
             else
             {
                 _updateText.Text = Loc.T("settings.upToDate") + "\n" + details;
-                _updateText.Foreground = new SolidColorBrush(Color.Parse("#16A34A"));
+                _updateText.Foreground = UiKit.SuccessSolidBrush;
                 _download.IsEnabled = _release.AssetUrl is not null; // allow reinstalling
             }
         }
@@ -763,7 +765,7 @@ public sealed class SettingsPage : UserControl, IDisposable
             if (!_disposed)
             {
                 _updateText.Text = Loc.F("settings.updateFailed", ex.Message);
-                _updateText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+                _updateText.Foreground = UiKit.DangerSolidBrush;
             }
         }
         finally
@@ -796,7 +798,7 @@ public sealed class SettingsPage : UserControl, IDisposable
             if (_disposed)
                 return;
             _updateText.Text = ok ? Loc.F("settings.updateDone", message) : Loc.F("settings.updateFailed", message);
-            _updateText.Foreground = new SolidColorBrush(Color.Parse(ok ? "#16A34A" : "#DC2626"));
+            _updateText.Foreground = ok ? UiKit.SuccessSolidBrush : UiKit.DangerSolidBrush;
             await RefreshVersionAsync();
         }
         catch (OperationCanceledException)
@@ -808,7 +810,7 @@ public sealed class SettingsPage : UserControl, IDisposable
             if (!_disposed)
             {
                 _updateText.Text = Loc.F("settings.updateFailed", ex.Message);
-                _updateText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+                _updateText.Foreground = UiKit.DangerSolidBrush;
             }
         }
         finally
@@ -973,23 +975,7 @@ public sealed class SettingsPage : UserControl, IDisposable
     private void SetAppUpdateText(string text, string colorHex)
     {
         _appUpdateText.Text = text;
-        _appUpdateText.Foreground = new SolidColorBrush(Color.Parse(colorHex));
-    }
-
-    private static void OpenUrl(string url)
-    {
-        try
-        {
-            if (OperatingSystem.IsWindows())
-                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-            else if (OperatingSystem.IsMacOS())
-                Process.Start("open", url);
-            else
-                Process.Start("xdg-open", url);
-        }
-        catch
-        {
-        }
+        _appUpdateText.Foreground = UiKit.Brush(colorHex);
     }
 
     public void Dispose()

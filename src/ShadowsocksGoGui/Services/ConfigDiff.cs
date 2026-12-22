@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text.Json;
@@ -27,7 +28,7 @@ public static class ConfigDiff
 {
     private const int MaxValueLength = 96;
 
-    private static readonly HashSet<string> SensitiveKeys = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> SensitiveKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "psk",
         "upsk",
@@ -39,15 +40,17 @@ public static class ConfigDiff
         "certpem",
         "keypem",
         "echkeys",
+        "encryptedclienthellokeys",
+        "echconfiglist",
         "token",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<ConfigDiffItem> Compute(string? beforeJson, string? afterJson)
     {
         if (string.IsNullOrEmpty(beforeJson) && string.IsNullOrEmpty(afterJson))
-            return Array.Empty<ConfigDiffItem>();
+            return [];
         if (string.Equals(beforeJson, afterJson, StringComparison.Ordinal))
-            return Array.Empty<ConfigDiffItem>();
+            return [];
 
         try
         {
@@ -71,17 +74,41 @@ public static class ConfigDiff
         }
         catch
         {
-            return new[]
-            {
-                new ConfigDiffItem("", "(config)", ConfigDiffKind.Changed, null, null),
-            };
+            return [new ConfigDiffItem("", "(config)", ConfigDiffKind.Changed, null, null)];
         }
+    }
+
+    /// <summary>
+    /// Builds an O(1) lookup set containing every changed path and all of its ancestor prefixes
+    /// (e.g. <c>servers[0].mtu</c> indexes <c>servers[0].mtu</c>, <c>servers[0]</c>, and <c>servers</c>).
+    /// </summary>
+    public static IReadOnlySet<string> BuildChangedPathIndex(IReadOnlyList<ConfigDiffItem> diffs)
+    {
+        if (diffs.Count == 0)
+            return FrozenSet<string>.Empty;
+
+        var set = new HashSet<string>(diffs.Count * 2, StringComparer.Ordinal);
+        foreach (var item in diffs)
+        {
+            var path = item.Path;
+            if (path.Length == 0)
+                continue;
+            set.Add(path);
+            for (var i = 0; i < path.Length; i++)
+            {
+                if (path[i] is '.' or '[' && i > 0)
+                    set.Add(path[..i]);
+            }
+        }
+        return set.ToFrozenSet(StringComparer.Ordinal);
     }
 
     public static bool MatchesPathOrDescendant(IReadOnlyCollection<string> changedPaths, string path)
     {
         if (changedPaths.Count == 0 || string.IsNullOrEmpty(path))
             return false;
+        if (changedPaths is IReadOnlySet<string> set && set.Contains(path))
+            return true;
         foreach (var changed in changedPaths)
         {
             if (string.Equals(changed, path, StringComparison.Ordinal))
@@ -163,35 +190,36 @@ public static class ConfigDiff
         bool sensitive,
         List<ConfigDiffItem> results)
     {
-        var keys = new List<string>();
+        // O(N) dictionary indexing avoids O(N^2) linear TryGetProperty scans on JsonElement.
+        var afterMap = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var prop in after.EnumerateObject())
+            afterMap[prop.Name] = prop.Value;
+
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var prop in before.EnumerateObject())
-            if (seen.Add(prop.Name))
-                keys.Add(prop.Name);
-        foreach (var prop in after.EnumerateObject())
-            if (seen.Add(prop.Name))
-                keys.Add(prop.Name);
-
-        foreach (var key in keys)
         {
-            var hasBefore = before.TryGetProperty(key, out var bv);
-            var hasAfter = after.TryGetProperty(key, out var av);
+            var key = prop.Name;
+            if (!seen.Add(key))
+                continue;
             var childPath = path.Length == 0 ? key : path + "." + key;
             var childDisplay = displayPath.Length == 0 ? key : displayPath + "." + key;
             var childSensitive = sensitive || SensitiveKeys.Contains(key);
 
-            if (hasBefore && hasAfter)
-            {
-                DiffElements(bv, av, childPath, childDisplay, childSensitive, results);
-            }
-            else if (hasAfter)
-            {
-                results.Add(new ConfigDiffItem(childPath, childDisplay, ConfigDiffKind.Added, null, Summarize(av, childSensitive)));
-            }
-            else if (hasBefore)
-            {
-                results.Add(new ConfigDiffItem(childPath, childDisplay, ConfigDiffKind.Removed, Summarize(bv, childSensitive), null));
-            }
+            if (afterMap.TryGetValue(key, out var av))
+                DiffElements(prop.Value, av, childPath, childDisplay, childSensitive, results);
+            else
+                results.Add(new ConfigDiffItem(childPath, childDisplay, ConfigDiffKind.Removed, Summarize(prop.Value, childSensitive), null));
+        }
+
+        foreach (var prop in after.EnumerateObject())
+        {
+            var key = prop.Name;
+            if (!seen.Add(key))
+                continue;
+            var childPath = path.Length == 0 ? key : path + "." + key;
+            var childDisplay = displayPath.Length == 0 ? key : displayPath + "." + key;
+            var childSensitive = sensitive || SensitiveKeys.Contains(key);
+            results.Add(new ConfigDiffItem(childPath, childDisplay, ConfigDiffKind.Added, null, Summarize(prop.Value, childSensitive)));
         }
     }
 
@@ -217,22 +245,19 @@ public static class ConfigDiff
                 var bv = before[i];
                 var av = after[i];
                 var label = TryGetItemLabel(av) ?? TryGetItemLabel(bv) ?? idx;
-                var itemDisplay = $"{displayPath}[{label}]";
-                DiffElements(bv, av, itemPath, itemDisplay, sensitive, results);
+                DiffElements(bv, av, itemPath, $"{displayPath}[{label}]", sensitive, results);
             }
             else if (i < afterLen)
             {
                 var av = after[i];
                 var label = TryGetItemLabel(av) ?? idx;
-                var itemDisplay = $"{displayPath}[{label}]";
-                results.Add(new ConfigDiffItem(itemPath, itemDisplay, ConfigDiffKind.Added, null, Summarize(av, sensitive)));
+                results.Add(new ConfigDiffItem(itemPath, $"{displayPath}[{label}]", ConfigDiffKind.Added, null, Summarize(av, sensitive)));
             }
             else
             {
                 var bv = before[i];
                 var label = TryGetItemLabel(bv) ?? idx;
-                var itemDisplay = $"{displayPath}[{label}]";
-                results.Add(new ConfigDiffItem(itemPath, itemDisplay, ConfigDiffKind.Removed, Summarize(bv, sensitive), null));
+                results.Add(new ConfigDiffItem(itemPath, $"{displayPath}[{label}]", ConfigDiffKind.Removed, Summarize(bv, sensitive), null));
             }
         }
     }
@@ -241,14 +266,18 @@ public static class ConfigDiff
     {
         if (element.ValueKind != JsonValueKind.Object)
             return null;
-        foreach (var key in new[] { "name", "username", "address" })
+        return TryGetNonBlankString(element, "name")
+            ?? TryGetNonBlankString(element, "username")
+            ?? TryGetNonBlankString(element, "address");
+    }
+
+    private static string? TryGetNonBlankString(JsonElement element, string key)
+    {
+        if (element.TryGetProperty(key, out var prop) && prop.ValueKind == JsonValueKind.String)
         {
-            if (element.TryGetProperty(key, out var prop) && prop.ValueKind == JsonValueKind.String)
-            {
-                var text = prop.GetString();
-                if (!string.IsNullOrWhiteSpace(text))
-                    return text;
-            }
+            var text = prop.GetString();
+            if (!string.IsNullOrWhiteSpace(text))
+                return text;
         }
         return null;
     }
@@ -280,7 +309,7 @@ public static class ConfigDiff
         };
 
         if (text.Length > MaxValueLength)
-            return text[..(MaxValueLength - 1)] + "…";
+            return string.Concat(text.AsSpan(0, MaxValueLength - 1), "…");
         return text;
     }
 

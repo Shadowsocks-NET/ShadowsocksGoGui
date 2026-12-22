@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
 using Microsoft.Win32;
 using ShadowsocksGoGui.Models;
 
@@ -16,13 +18,13 @@ namespace ShadowsocksGoGui.Services;
 /// SOCKS5 is not written to Windows Settings because its simple proxy editor only
 /// understands a single host:port HTTP proxy.
 /// </summary>
-public static class SystemProxyService
+public static partial class SystemProxyService
 {
     private const string InternetSettingsKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
     private const int InternetOptionRefresh = 37;
     private const int InternetOptionSettingsChanged = 39;
 
-    private static readonly object Gate = new();
+    private static readonly Lock Gate = new();
     private static ProxySnapshot? _snapshot;
     private static bool _active;
 
@@ -168,21 +170,26 @@ public static class SystemProxyService
 
     private static string? PickProxyServer(string proxyServer, string scheme)
     {
-        var trimmed = proxyServer.Trim();
+        var trimmed = proxyServer.AsSpan().Trim();
+        if (trimmed.IsEmpty)
+            return null;
         if (!trimmed.Contains('='))
-            return trimmed.Length > 0 ? trimmed : null;
+            return trimmed.ToString();
 
-        foreach (var part in trimmed.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var range in trimmed.Split(';'))
         {
+            var part = trimmed.Slice(range.Start.Value, range.End.Value - range.Start.Value).Trim();
+            if (part.IsEmpty)
+                continue;
             var equals = part.IndexOf('=');
             if (equals <= 0)
                 continue;
-            var protocol = part[..equals].Trim();
-            var value = part[(equals + 1)..].Trim();
-            if (value.Length == 0)
+            var protocol = part.Slice(0, equals).Trim();
+            var value = part.Slice(equals + 1).Trim();
+            if (value.IsEmpty)
                 continue;
-            if (string.Equals(protocol, scheme, StringComparison.OrdinalIgnoreCase))
-                return value;
+            if (protocol.Equals(scheme, StringComparison.OrdinalIgnoreCase))
+                return value.ToString();
         }
         // WinINET treats a missing per-protocol entry as "direct", not as http=.
         return null;
@@ -198,22 +205,27 @@ public static class SystemProxyService
         if (string.IsNullOrWhiteSpace(proxyOverride))
             return false;
 
-        foreach (var raw in proxyOverride.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        var span = proxyOverride.AsSpan();
+        var hostSpan = host.AsSpan();
+        foreach (var range in span.Split(';'))
         {
+            var raw = span.Slice(range.Start.Value, range.End.Value - range.Start.Value).Trim();
+            if (raw.IsEmpty)
+                continue;
             if (raw.Equals("<local>", StringComparison.OrdinalIgnoreCase))
             {
                 // WinINET: plain host names (no dot) are local; *.lan style entries are explicit.
-                if (!host.Contains('.'))
+                if (!hostSpan.Contains('.'))
                     return true;
                 continue;
             }
-            if (WildcardMatch(raw, host))
+            if (WildcardMatch(raw, hostSpan))
                 return true;
         }
         return false;
     }
 
-    private static bool WildcardMatch(string pattern, string value)
+    private static bool WildcardMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> value)
     {
         var p = 0;
         var v = 0;
@@ -289,7 +301,7 @@ public static class SystemProxyService
             var path = SnapshotFilePath;
             if (!File.Exists(path))
                 return null;
-            return JsonSerializer.Deserialize<ProxySnapshot>(File.ReadAllText(path));
+            return JsonSerializer.Deserialize(File.ReadAllBytes(path), AppJsonContext.Compact.ProxySnapshot);
         }
         catch
         {
@@ -302,7 +314,8 @@ public static class SystemProxyService
         try
         {
             var path = SnapshotFilePath;
-            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(snapshot), keepBackup: false);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, AppJsonContext.Compact.ProxySnapshot);
+            AtomicFile.WriteAllBytes(path, bytes, keepBackup: false);
             AppPaths.RestrictFile(path);
         }
         catch (Exception ex)
@@ -507,34 +520,15 @@ public static class SystemProxyService
         if (string.IsNullOrWhiteSpace(address))
             return false;
 
-        var (host, portText) = SplitHostPort(address.Trim());
-        if (!int.TryParse(portText, out var port) || port is < 1 or > 65535)
+        HostPort.Split(address, out var host, out var portText);
+        if (!int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port is < 1 or > 65535)
             return false;
-        if (host.Length == 0 || host is "0.0.0.0" or "::" or "[::]" or "*")
+        if (HostPort.IsWildcardHost(host))
             host = "127.0.0.1";
-        if (host.Contains(':') && !host.StartsWith('['))
-            host = $"[{host}]";
-        formatted = $"{host}:{port}";
+        formatted = host.Contains(':') && host[0] != '['
+            ? $"[{host}]:{port}"
+            : $"{host}:{port}";
         return true;
-    }
-
-    private static (string Host, string Port) SplitHostPort(string address)
-    {
-        if (address.StartsWith(':'))
-            return ("127.0.0.1", address[1..]);
-        if (address.StartsWith('['))
-        {
-            var end = address.IndexOf(']');
-            if (end > 0 && address.Length > end + 1 && address[end + 1] == ':')
-                return (address[..(end + 1)], address[(end + 2)..]);
-            return (address, "");
-        }
-
-        var firstColon = address.IndexOf(':');
-        var lastColon = address.LastIndexOf(':');
-        if (lastColon <= 0 || firstColon != lastColon)
-            return (address, "");
-        return (address[..lastColon], address[(lastColon + 1)..]);
     }
 
     private static void NotifySettingsChanged()
@@ -545,11 +539,11 @@ public static class SystemProxyService
             Diag.Log($"SystemProxy: InternetSetOption failed (changed={changed}, refreshed={refreshed}, error={Marshal.GetLastWin32Error()})");
     }
 
-    [DllImport("wininet.dll", SetLastError = true)]
+    [LibraryImport("wininet.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
+    private static partial bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
 
-    private sealed record ProxySnapshot(
+    internal sealed record ProxySnapshot(
         int ProxyEnable,
         string? ProxyServer,
         string? ProxyOverride,

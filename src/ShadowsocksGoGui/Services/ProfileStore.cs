@@ -1,8 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
-using System.Text;
 using System.Text.Json;
 using ShadowsocksGoGui.Models;
 
@@ -34,6 +33,10 @@ public static class ProfileStore
     public static string PathFor(string name) =>
         Path.Combine(AppPaths.ProfilesDir, AppPaths.SanitizeFileName(name) + ".json");
 
+    private readonly record struct CachedSummary(long Length, DateTime LastWriteUtc, ProfileSummary Summary);
+
+    private static readonly ConcurrentDictionary<string, CachedSummary> SummaryCache = new(StringComparer.OrdinalIgnoreCase);
+
     private static readonly JsonDocumentOptions SummaryDocOptions = new()
     {
         CommentHandling = JsonCommentHandling.Skip,
@@ -44,14 +47,44 @@ public static class ProfileStore
     {
         AppPaths.EnsureCreated();
         var list = new List<ProfileSummary>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var file in Directory.EnumerateFiles(AppPaths.ProfilesDir, "*.json"))
         {
+            seen.Add(file);
             var name = Path.GetFileNameWithoutExtension(file);
-            var modified = File.GetLastWriteTime(file);
+            DateTime modified;
+            DateTime lastWriteUtc;
+            long length;
             try
             {
-                var text = File.ReadAllText(file, Encoding.UTF8);
-                using var doc = JsonDocument.Parse(text, SummaryDocOptions);
+                var info = new FileInfo(file);
+                modified = info.LastWriteTime;
+                lastWriteUtc = info.LastWriteTimeUtc;
+                length = info.Length;
+            }
+            catch
+            {
+                modified = DateTime.MinValue;
+                lastWriteUtc = DateTime.MinValue;
+                length = -1;
+            }
+
+            if (length >= 0 &&
+                SummaryCache.TryGetValue(file, out var cached) &&
+                cached.Length == length &&
+                cached.LastWriteUtc == lastWriteUtc &&
+                string.Equals(cached.Summary.Name, name, StringComparison.Ordinal))
+            {
+                list.Add(cached.Summary);
+                continue;
+            }
+
+            ProfileSummary summary;
+            try
+            {
+                var bytes = File.ReadAllBytes(file);
+                using var doc = JsonDocument.Parse(bytes, SummaryDocOptions);
                 var root = doc.RootElement;
                 if (root.ValueKind != JsonValueKind.Object)
                     throw new InvalidDataException("Configuration root must be a JSON object.");
@@ -65,7 +98,7 @@ public static class ProfileStore
                     ? CountArrayProperty(api, "listeners")
                     : 0;
 
-                list.Add(new ProfileSummary
+                summary = new ProfileSummary
                 {
                     Name = name,
                     FilePath = file,
@@ -74,20 +107,35 @@ public static class ProfileStore
                     Clients = clients,
                     Routes = routes,
                     ApiListeners = apiListeners,
-                });
+                };
             }
             catch (Exception ex)
             {
-                list.Add(new ProfileSummary
+                summary = new ProfileSummary
                 {
                     Name = name,
                     FilePath = file,
                     Modified = modified,
                     Error = ex.Message,
-                });
+                };
+            }
+
+            if (length >= 0)
+                SummaryCache[file] = new CachedSummary(length, lastWriteUtc, summary);
+            list.Add(summary);
+        }
+
+        if (SummaryCache.Count > seen.Count)
+        {
+            foreach (var key in SummaryCache.Keys)
+            {
+                if (!seen.Contains(key))
+                    SummaryCache.TryRemove(key, out _);
             }
         }
-        return list.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+
+        list.Sort(static (a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Name, b.Name));
+        return list;
     }
 
     private static int CountArrayProperty(JsonElement obj, string name) =>
@@ -119,13 +167,16 @@ public static class ProfileStore
         ConfigJson.Save(path, config);
         // Profiles contain PSKs; do not keep a second plaintext copy in .bak.
         AtomicFile.DeleteBackup(path);
+        SummaryCache.TryRemove(path, out _);
     }
 
     public static string Create(string name, ProfileTemplate template)
     {
         AppPaths.EnsureCreated();
         var unique = UniqueName(name);
-        ConfigJson.Save(PathFor(unique), BuildTemplate(template));
+        var path = PathFor(unique);
+        ConfigJson.Save(path, BuildTemplate(template));
+        SummaryCache.TryRemove(path, out _);
         return unique;
     }
 
@@ -140,7 +191,7 @@ public static class ProfileStore
             if (!File.Exists(PathFor(candidate)))
                 return candidate;
         }
-        return name + " " + Guid.NewGuid().ToString("N")[..4];
+        return $"{name} {Guid.NewGuid().ToString("N").AsSpan().Slice(0, 4)}";
     }
 
     public static string Copy(string sourceName, string newName)
@@ -150,6 +201,7 @@ public static class ProfileStore
         File.Copy(PathFor(sourceName), targetPath, false);
         AppPaths.RestrictFile(targetPath);
         AtomicFile.DeleteBackup(targetPath);
+        SummaryCache.TryRemove(targetPath, out _);
         return target;
     }
 
@@ -177,6 +229,8 @@ public static class ProfileStore
             }
             AtomicFile.DeleteBackup(oldPath);
             AtomicFile.DeleteBackup(targetPathSameCase);
+            SummaryCache.TryRemove(oldPath, out _);
+            SummaryCache.TryRemove(targetPathSameCase, out _);
             return newClean;
         }
 
@@ -185,20 +239,27 @@ public static class ProfileStore
         File.Move(oldPath, targetPath);
         AtomicFile.DeleteBackup(oldPath);
         AtomicFile.DeleteBackup(targetPath);
+        SummaryCache.TryRemove(oldPath, out _);
+        SummaryCache.TryRemove(targetPath, out _);
         return target;
     }
 
-    public static bool Delete(string name) => AtomicFile.Delete(PathFor(name));
+    public static bool Delete(string name)
+    {
+        var path = PathFor(name);
+        SummaryCache.TryRemove(path, out _);
+        return AtomicFile.Delete(path);
+    }
 
     public static string Import(string sourcePath)
     {
-        var cfg = ConfigJson.Load(sourcePath); // validate before accepting
-        _ = cfg;
+        _ = ConfigJson.Load(sourcePath); // validate before accepting
         var name = UniqueName(Path.GetFileNameWithoutExtension(sourcePath));
         var targetPath = PathFor(name);
         File.Copy(sourcePath, targetPath, false);
         AppPaths.RestrictFile(targetPath);
         AtomicFile.DeleteBackup(targetPath);
+        SummaryCache.TryRemove(targetPath, out _);
         return name;
     }
 

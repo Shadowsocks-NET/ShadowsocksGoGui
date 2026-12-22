@@ -104,6 +104,22 @@
       <Setter Property="Background" Value="{DynamicResource SubtleBorderBrush}" />
       <Setter Property="Margin" Value="0,10" />
     </Style>
+    <Style Selector="Border.listItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,8" />
+      <Setter Property="Margin" Value="0,0,0,2" />
+    </Style>
+    <Style Selector="Border.listItem:pointerover">
+      <Setter Property="Background" Value="{DynamicResource SubtleBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SubtleBorderBrush}" />
+    </Style>
+    <Style Selector="Border.listItem.selected">
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    </Style>
 
     <Style Selector="Button">
       <Setter Property="HorizontalContentAlignment" Value="Center" />

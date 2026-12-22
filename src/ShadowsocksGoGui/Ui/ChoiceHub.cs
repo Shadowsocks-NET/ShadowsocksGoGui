@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Avalonia.Threading;
 using ShadowsocksGoGui.Models;
 using ShadowsocksGoGui.Services;
@@ -43,13 +42,9 @@ public static class ChoiceHub
     public static void Notify()
     {
         if (Dispatcher.UIThread.CheckAccess())
-        {
             Schedule();
-        }
         else
-        {
             Dispatcher.UIThread.Post(Schedule);
-        }
     }
 
     private static void Schedule()
@@ -59,7 +54,7 @@ public static class ChoiceHub
             _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
             _timer.Tick += (_, _) =>
             {
-                _timer!.Stop();
+                _timer.Stop();
                 Changed?.Invoke(null, EventArgs.Empty);
             };
         }
@@ -73,41 +68,70 @@ public static class ChoiceHub
     {
         return source switch
         {
-            "clientsOnly" => cfg is null ? Array.Empty<string>() : cfg.Clients.Select(c => c.Name).Where(NotEmpty).ToList(),
-            "clients" => cfg is null ? Array.Empty<string>() :
-                cfg.Clients.Select(c => c.Name).Concat(cfg.ClientGroups.Select(g => g.Name)).Where(NotEmpty).ToList(),
-            "outboundClients" => Outbound(cfg, includeReject: true),
-            "servers" => cfg?.Servers.Select(s => s.Name).Where(NotEmpty).ToList() ?? (IReadOnlyList<string>)Array.Empty<string>(),
-            "resolvers" => cfg?.Dns.Select(d => d.Name).Where(NotEmpty).ToList() ?? (IReadOnlyList<string>)Array.Empty<string>(),
-            "declaredDomainSets" => cfg?.Router.DomainSets.Select(s => s.Name).Where(NotEmpty).ToList() ?? (IReadOnlyList<string>)Array.Empty<string>(),
-            "declaredPrefixSets" => cfg?.Router.PrefixSets.Select(s => s.Name).Where(NotEmpty).ToList() ?? (IReadOnlyList<string>)Array.Empty<string>(),
-            "libraryDomainSets" => RuleSetService.ForKind("domain").Select(s => s.Name).ToList(),
-            "libraryPrefixSets" => RuleSetService.ForKind("prefix").Select(s => s.Name).ToList(),
-            "certLists" => cfg?.Certs.CertLists.Select(c => c.Name).Where(NotEmpty).ToList() ?? (IReadOnlyList<string>)Array.Empty<string>(),
-            "caPools" => cfg?.Certs.X509CertPools.Select(c => c.Name).Where(NotEmpty).ToList() ?? (IReadOnlyList<string>)Array.Empty<string>(),
-            _ => Array.Empty<string>(),
+            "clientsOnly" => CollectNames(cfg?.Clients, static c => c.Name),
+            "clients" => CollectClientsAndGroups(cfg, includeReject: false),
+            "outboundClients" => CollectClientsAndGroups(cfg, includeReject: true),
+            "servers" => CollectNames(cfg?.Servers, static s => s.Name),
+            "resolvers" => CollectNames(cfg?.Dns, static d => d.Name),
+            "declaredDomainSets" => CollectNames(cfg?.Router.DomainSets, static s => s.Name),
+            "declaredPrefixSets" => CollectNames(cfg?.Router.PrefixSets, static s => s.Name),
+            "libraryDomainSets" => CollectRuleSetNames("domain"),
+            "libraryPrefixSets" => CollectRuleSetNames("prefix"),
+            "certLists" => CollectNames(cfg?.Certs.CertLists, static c => c.Name),
+            "caPools" => CollectNames(cfg?.Certs.X509CertPools, static c => c.Name),
+            _ => [],
         };
     }
 
-    private static IReadOnlyList<string> Outbound(ConfigFile? cfg, bool includeReject)
+    private static IReadOnlyList<string> CollectNames<T>(IReadOnlyList<T>? items, Func<T, string> selector)
     {
-        var list = cfg is null
-            ? new List<string>()
-            : cfg.Clients.Select(c => c.Name).Concat(cfg.ClientGroups.Select(g => g.Name)).Where(NotEmpty).ToList();
+        if (items is null || items.Count == 0)
+            return [];
+        var list = new List<string>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var name = selector(items[i]);
+            if (!string.IsNullOrWhiteSpace(name))
+                list.Add(name);
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<string> CollectClientsAndGroups(ConfigFile? cfg, bool includeReject)
+    {
+        var capacity = (cfg?.Clients.Count ?? 0) + (cfg?.ClientGroups.Count ?? 0) + (includeReject ? 1 : 0);
+        if (capacity == 0)
+            return [];
+        var list = new List<string>(capacity);
+        if (cfg is not null)
+        {
+            foreach (var c in cfg.Clients)
+                if (!string.IsNullOrWhiteSpace(c.Name))
+                    list.Add(c.Name);
+            foreach (var g in cfg.ClientGroups)
+                if (!string.IsNullOrWhiteSpace(g.Name))
+                    list.Add(g.Name);
+        }
         if (includeReject)
             list.Add("reject");
         return list;
     }
 
-    private static bool NotEmpty(string s) => !string.IsNullOrWhiteSpace(s);
+    private static IReadOnlyList<string> CollectRuleSetNames(string kind)
+    {
+        var sets = RuleSetService.ForKind(kind);
+        if (sets.Count == 0)
+            return [];
+        var list = new List<string>(sets.Count);
+        for (var i = 0; i < sets.Count; i++)
+            list.Add(sets[i].Name);
+        return list;
+    }
 
     /// <summary>Display text for a picker value. "reject" gets a friendly label.</summary>
     public static string Display(string value) =>
         value == "reject" ? Localization.Loc.T("choice.rejectValue") : value;
 
-    public static string? ResolveLibraryPath(string kind, string name)
-    {
-        var info = RuleSetService.Find(kind, name);
-        return info?.Path;
-    }
+    public static string? ResolveLibraryPath(string kind, string name) =>
+        RuleSetService.Find(kind, name)?.Path;
 }

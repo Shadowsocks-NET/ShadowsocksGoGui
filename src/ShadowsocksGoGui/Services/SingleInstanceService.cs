@@ -16,7 +16,7 @@ namespace ShadowsocksGoGui.Services;
 /// </summary>
 public static class SingleInstanceService
 {
-    private static readonly object Gate = new();
+    private static readonly Lock Gate = new();
     private static Mutex? _mutex;
     private static CancellationTokenSource? _listenerCts;
     private static Task? _listenerTask;
@@ -55,10 +55,6 @@ public static class SingleInstanceService
                 client.WriteByte(1);
                 client.Flush();
                 return true;
-            }
-            catch (IOException)
-            {
-                Thread.Sleep(100);
             }
             catch
             {
@@ -146,7 +142,6 @@ public static class SingleInstanceService
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    // Stalled peer: drop the connection instead of wedging the pipe instance.
                     continue;
                 }
 
@@ -188,8 +183,9 @@ public static class SingleInstanceService
             }
         }
         // Do not put the Windows account name in a world-enumerable pipe name.
-        var userHash = Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..12];
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(Encoding.UTF8.GetBytes(identity), hash);
+        var userHash = Convert.ToHexString(hash.Slice(0, 6));
         return $"ShadowsocksGoGui-{userHash}-{process.SessionId}";
     }
 }

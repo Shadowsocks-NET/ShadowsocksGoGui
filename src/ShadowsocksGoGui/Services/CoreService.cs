@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Formats.Tar;
@@ -6,12 +7,11 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Runtime.InteropServices;
-using System.Text;
+using System.Runtime.Intrinsics.X86;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using ShadowsocksGoGui.Localization;
-using ShadowsocksGoGui.Models;
 using ZstdSharp;
 
 namespace ShadowsocksGoGui.Services;
@@ -21,7 +21,7 @@ public sealed class CoreRelease
     public string TagName { get; set; } = "";
     public string HtmlUrl { get; set; } = "";
     public string PublishedAt { get; set; } = "";
-    public List<CoreAsset> Assets { get; set; } = new();
+    public List<CoreAsset> Assets { get; set; } = [];
     public string? AssetName { get; set; }
     public string? AssetUrl { get; set; }
     public string? AssetDigest { get; set; }
@@ -49,8 +49,10 @@ public sealed class CoreService : IDisposable
     private sealed class CoreRunState
     {
         private const int MaxRecentLines = 32;
-        private readonly object _outputGate = new();
+        private readonly Lock _outputGate = new();
         private readonly Queue<string> _recentOutput = new();
+        private readonly TaskCompletionSource _stdoutEof = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _stderrEof = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public string ExePath { get; init; } = "";
         public Uri? CoreProxyUri { get; init; }
@@ -73,6 +75,25 @@ public sealed class CoreService : IDisposable
             }
         }
 
+        public void SignalStdOutEof() => _stdoutEof.TrySetResult();
+        public void SignalStdErrEof() => _stderrEof.TrySetResult();
+
+        public async Task WaitForOutputDrainAsync(CancellationToken ct)
+        {
+            try
+            {
+                await Task.WhenAll(_stdoutEof.Task, _stderrEof.Task)
+                    .WaitAsync(TimeSpan.FromMilliseconds(250), ct)
+                    .ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
         public string[] SnapshotOutput()
         {
             lock (_outputGate)
@@ -82,10 +103,10 @@ public sealed class CoreService : IDisposable
 
     private readonly record struct VersionCacheKey(string FullPath, DateTime LastWriteUtc, long Length);
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<VersionCacheKey, string> VersionCache = new();
+    private static readonly ConcurrentDictionary<VersionCacheKey, string> VersionCache = new();
     private static readonly TimeSpan FileLogRetryInterval = TimeSpan.FromMinutes(1);
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly Action<SystemProxyService.ProxyEndpoint?> _applySystemProxy;
     private Process? _process;
@@ -126,10 +147,6 @@ public sealed class CoreService : IDisposable
     public event EventHandler? StateChanged;
     public event EventHandler<int?>? UnexpectedExit;
 
-    /// <summary>
-    /// Turns the daily core log files on or off. Disabling closes the current files; the
-    /// next start opens them again with the new retention window.
-    /// </summary>
     public void ConfigureFileLogging(bool enabled, int retentionDays)
     {
         CoreLogWriter? closing = null;
@@ -137,12 +154,7 @@ public sealed class CoreService : IDisposable
         {
             _logToFile = enabled;
             _logRetentionDays = Math.Max(0, retentionDays);
-            if (!enabled)
-            {
-                closing = _fileLog;
-                _fileLog = null;
-            }
-            else if (_fileLog is not null && _fileLog.RetentionDays != _logRetentionDays)
+            if (!enabled || (_fileLog is not null && _fileLog.RetentionDays != _logRetentionDays))
             {
                 closing = _fileLog;
                 _fileLog = null;
@@ -152,7 +164,6 @@ public sealed class CoreService : IDisposable
         closing?.Dispose();
     }
 
-    /// <summary>Writes everything queued to the core log files; called on stop and exit.</summary>
     public void FlushFileLog()
     {
         CoreLogWriter? writer;
@@ -239,15 +250,18 @@ public sealed class CoreService : IDisposable
 
     public static string LocateExecutable(AppSettings settings)
     {
-        var candidates = new List<string>();
-        if (!string.IsNullOrWhiteSpace(settings.CorePath))
-            candidates.Add(settings.CorePath.Trim());
-        candidates.Add(AppPaths.BundledCorePath);
-        candidates.Add(Path.Combine(AppContext.BaseDirectory, AppPaths.CoreExecutableName));
-        candidates.Add(Path.Combine(AppContext.BaseDirectory, "core", AppPaths.CoreExecutableName));
+        ReadOnlySpan<string> candidates =
+        [
+            settings.CorePath.Trim(),
+            AppPaths.BundledCorePath,
+            Path.Combine(AppContext.BaseDirectory, AppPaths.CoreExecutableName),
+            Path.Combine(AppContext.BaseDirectory, "core", AppPaths.CoreExecutableName),
+        ];
 
         foreach (var candidate in candidates)
         {
+            if (candidate.Length == 0)
+                continue;
             try
             {
                 if (File.Exists(candidate))
@@ -258,12 +272,17 @@ public sealed class CoreService : IDisposable
             }
         }
 
-        var pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        var pathVar = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrEmpty(pathVar))
+            return "";
+        foreach (var range in pathVar.AsSpan().Split(Path.PathSeparator))
         {
+            var dir = pathVar.AsSpan(range).Trim();
+            if (dir.IsEmpty)
+                continue;
             try
             {
-                var p = Path.Combine(dir.Trim(), AppPaths.CoreExecutableName);
+                var p = Path.Combine(dir.ToString(), AppPaths.CoreExecutableName);
                 if (File.Exists(p))
                     return p;
             }
@@ -274,10 +293,6 @@ public sealed class CoreService : IDisposable
         return "";
     }
 
-    /// <summary>
-    /// Returns the directory that contains the configured core executable.
-    /// Relative paths in a core configuration are resolved against this directory.
-    /// </summary>
     public static string GetCoreDirectory(AppSettings settings) =>
         GetCoreDirectory(LocateExecutable(settings));
 
@@ -299,12 +314,6 @@ public sealed class CoreService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Creates the start info for the core and pins its working directory to the
-    /// core executable's folder. When the GUI is launched from the Windows startup
-    /// entry, the current directory is typically System32, so core-relative paths
-    /// such as maxmind-geoip/Country.mmdb would otherwise fail to resolve.
-    /// </summary>
     private static ProcessStartInfo CreateCoreStartInfo(string exePath)
     {
         var psi = new ProcessStartInfo(exePath)
@@ -356,7 +365,11 @@ public sealed class CoreService : IDisposable
                 var output = await outputTask;
                 var err = await errTask;
                 var text = string.IsNullOrWhiteSpace(output) ? err : output;
-                var version = text.Trim().Split('\n')[0].Trim();
+                var firstLine = text.AsSpan().Trim();
+                var nl = firstLine.IndexOfAny('\r', '\n');
+                if (nl >= 0)
+                    firstLine = firstLine.Slice(0, nl).Trim();
+                var version = firstLine.ToString();
                 if (cacheKey is { } key && version.Length > 0)
                     VersionCache[key] = version;
                 return version;
@@ -480,19 +493,23 @@ public sealed class CoreService : IDisposable
             var capturedState = runState;
             process.OutputDataReceived += (_, e) =>
             {
-                if (e.Data is not null)
+                if (e.Data is null)
                 {
-                    capturedState.RecordOutput(e.Data);
-                    AppendLog(e.Data, CoreLogStream.StdOut);
+                    capturedState.SignalStdOutEof();
+                    return;
                 }
+                capturedState.RecordOutput(e.Data);
+                AppendLog(e.Data, CoreLogStream.StdOut);
             };
             process.ErrorDataReceived += (_, e) =>
             {
-                if (e.Data is not null)
+                if (e.Data is null)
                 {
-                    capturedState.RecordOutput(e.Data);
-                    AppendLog(e.Data, CoreLogStream.StdErr);
+                    capturedState.SignalStdErrEof();
+                    return;
                 }
+                capturedState.RecordOutput(e.Data);
+                AppendLog(e.Data, CoreLogStream.StdErr);
             };
             process.Exited += (_, _) => HandleProcessExited(capturedProcess, capturedState);
 
@@ -514,16 +531,27 @@ public sealed class CoreService : IDisposable
             AppendLog($"[gui] started {psi.FileName} (pid {process.Id})", fromCore: false);
             StateChanged?.Invoke(this, EventArgs.Empty);
 
-            await Task.Delay(startupProbeDelay ?? TimeSpan.FromMilliseconds(900), ct);
+            // Race WaitForExitAsync against the startup probe window so early crashes fail
+            // immediately instead of sleeping through the full 900 ms probe delay.
+            var delay = startupProbeDelay ?? TimeSpan.FromMilliseconds(900);
+            using (var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                probeCts.CancelAfter(delay);
+                try
+                {
+                    await process.WaitForExitAsync(probeCts.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // Survived the startup probe window.
+                }
+            }
+
             if (TryGetExitedCode(process, out var earlyExitCode))
             {
                 var earlyMessage = await BuildEarlyExitMessageAsync(earlyExitCode, runState, ct);
                 FinishFailedStartup(process, runState);
-                return new CoreRunResult
-                {
-                    Success = false,
-                    Message = earlyMessage,
-                };
+                return new CoreRunResult { Success = false, Message = earlyMessage };
             }
 
             bool aliveBeforeProxy;
@@ -537,17 +565,13 @@ public sealed class CoreService : IDisposable
             {
                 var earlyMessage = await BuildEarlyExitMessageAsync(null, runState, ct);
                 FinishFailedStartup(process, runState);
-                return new CoreRunResult
-                {
-                    Success = false,
-                    Message = earlyMessage,
-                };
+                return new CoreRunResult { Success = false, Message = earlyMessage };
             }
 
             _applySystemProxy(proxyEndpoint);
 
             bool exitedAfterProxy;
-            int postProxyExitCode = -1;
+            var postProxyExitCode = -1;
             lock (_gate)
             {
                 exitedAfterProxy = !ReferenceEquals(_process, process) || runState.ExitedFired;
@@ -560,11 +584,7 @@ public sealed class CoreService : IDisposable
             {
                 var earlyMessage = await BuildEarlyExitMessageAsync(postProxyExitCode >= 0 ? postProxyExitCode : null, runState, ct);
                 FinishFailedStartup(process, runState);
-                return new CoreRunResult
-                {
-                    Success = false,
-                    Message = earlyMessage,
-                };
+                return new CoreRunResult { Success = false, Message = earlyMessage };
             }
 
             return new CoreRunResult { Success = true, Message = "Running." };
@@ -585,19 +605,14 @@ public sealed class CoreService : IDisposable
         }
         finally
         {
-            _lifecycleGate.Release();
+            try { _lifecycleGate.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
     private static async Task<string> BuildEarlyExitMessageAsync(int? exitCode, CoreRunState runState, CancellationToken ct)
     {
+        await runState.WaitForOutputDrainAsync(ct);
         var lines = runState.SnapshotOutput();
-        if (lines.Length == 0)
-        {
-            // Give async stdout/stderr callbacks a brief window to deliver final error lines.
-            try { await Task.Delay(40, ct); } catch (OperationCanceledException) { }
-            lines = runState.SnapshotOutput();
-        }
 
         var hint = CoreLogHint.FindLatest(lines);
         var prefix = exitCode is { } code
@@ -686,14 +701,8 @@ public sealed class CoreService : IDisposable
 
         if (isUnexpected)
         {
-            try
-            {
-                UnexpectedExit?.Invoke(this, hasCode ? exitCode : null);
-            }
-            catch (Exception ex)
-            {
-                Diag.Exception("CoreService.UnexpectedExit", ex);
-            }
+            try { UnexpectedExit?.Invoke(this, hasCode ? exitCode : null); }
+            catch (Exception ex) { Diag.Exception("CoreService.UnexpectedExit", ex); }
         }
     }
 
@@ -719,10 +728,6 @@ public sealed class CoreService : IDisposable
         catch { return path; }
     }
 
-    /// <summary>
-    /// Synchronous last-resort kill used from the process-exit handler, where awaiting a task
-    /// would block the thread that the continuation needs.
-    /// </summary>
     public void KillIfRunning()
     {
         Process? p;
@@ -739,13 +744,19 @@ public sealed class CoreService : IDisposable
         }
         catch
         {
-            // The process may have exited between the check and the kill.
         }
     }
 
     public async Task StopAsync(bool keepSystemProxy = false)
     {
-        await _lifecycleGate.WaitAsync();
+        try
+        {
+            await _lifecycleGate.WaitAsync();
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
         try
         {
             Process? p;
@@ -794,14 +805,13 @@ public sealed class CoreService : IDisposable
                     try { p.Dispose(); } catch { }
                 if (!keepSystemProxy)
                     _applySystemProxy(null);
-                // The process is gone, so nothing else will be written: flush before returning.
                 FlushFileLog();
                 StateChanged?.Invoke(this, EventArgs.Empty);
             }
         }
         finally
         {
-            _lifecycleGate.Release();
+            try { _lifecycleGate.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -810,7 +820,6 @@ public sealed class CoreService : IDisposable
         lock (_gate) _log.Clear();
     }
 
-    /// <summary>Appends a GUI-originated lifecycle note to both the UI log and the daily core log file.</summary>
     public void AppendGuiLog(string message)
     {
         if (!string.IsNullOrWhiteSpace(message))
@@ -819,8 +828,6 @@ public sealed class CoreService : IDisposable
 
     private void AppendLog(string line, CoreLogStream stream = CoreLogStream.StdOut, bool fromCore = true)
     {
-        // Core info-level lines include targetAddress/username for every connection.
-        // Redact at ingest so the log box, clipboard and screenshots stay safe.
         var stamped = $"{DateTime.Now:HH:mm:ss} {PrivacyText.RedactLogLine(line)}";
         lock (_gate)
         {
@@ -837,9 +844,6 @@ public sealed class CoreService : IDisposable
             Diag.Exception("CoreService.LogLine", ex);
         }
 
-        // The files on disk keep the core's own text: redacting targetAddress and username
-        // would leave nothing to debug with. They live in a 0700 folder with 0600 files, and
-        // the README states that they contain connection targets.
         var fileLog = EnsureFileLog();
         fileLog?.Enqueue(stream, fromCore ? line : $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}");
     }
@@ -848,6 +852,9 @@ public sealed class CoreService : IDisposable
     // Updates
     // -----------------------------------------------------------------------
 
+    private static bool SupportsX86_64_V3 =>
+        Avx2.IsSupported && Bmi1.IsSupported && Bmi2.IsSupported && Fma.IsSupported && Lzcnt.IsSupported;
+
     public static string PlatformAssetSuffix()
     {
         var arch = RuntimeInformation.ProcessArchitecture;
@@ -855,7 +862,7 @@ public sealed class CoreService : IDisposable
             return arch switch
             {
                 Architecture.Arm64 => "windows-arm64.tar.zst",
-                Architecture.X64 => "windows-x86-64-v2.tar.zst",
+                Architecture.X64 => SupportsX86_64_V3 ? "windows-x86-64-v3.tar.zst" : "windows-x86-64-v2.tar.zst",
                 _ => "",
             };
         if (OperatingSystem.IsMacOS())
@@ -868,7 +875,11 @@ public sealed class CoreService : IDisposable
         if (OperatingSystem.IsLinux())
         {
             if (arch == Architecture.Arm64) return "linux-arm64.tar.zst";
-            if (arch == Architecture.X64) return IsMusl() ? "linux-x86-64-v2.tar.zst" : "linux-glibc-x86-64-v2.tar.zst";
+            if (arch == Architecture.X64)
+            {
+                var level = SupportsX86_64_V3 ? "v3" : "v2";
+                return IsMusl() ? $"linux-x86-64-{level}.tar.zst" : $"linux-glibc-x86-64-{level}.tar.zst";
+            }
             return "";
         }
         return "";
@@ -878,11 +889,12 @@ public sealed class CoreService : IDisposable
     {
         try
         {
-            foreach (var dir in new[] { "/lib", "/usr/lib", "/usr/local/lib" })
+            ReadOnlySpan<string> dirs = ["/lib", "/usr/lib", "/usr/local/lib"];
+            foreach (var dir in dirs)
             {
                 if (!Directory.Exists(dir)) continue;
                 foreach (var f in Directory.EnumerateFiles(dir))
-                    if (Path.GetFileName(f).StartsWith("ld-musl-", StringComparison.Ordinal))
+                    if (Path.GetFileName(f.AsSpan()).StartsWith("ld-musl-", StringComparison.Ordinal))
                         return true;
             }
         }
@@ -897,7 +909,8 @@ public sealed class CoreService : IDisposable
             var json = await SafeHttp.GetStringAsync(
                 "https://api.github.com/repos/database64128/shadowsocks-go/releases/latest",
                 ct,
-                timeout: TimeSpan.FromSeconds(20));
+                timeout: TimeSpan.FromSeconds(20),
+                accept: "application/vnd.github+json");
             return ParseLatestRelease(json, currentVersion);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -943,9 +956,13 @@ public sealed class CoreService : IDisposable
 
         var suffix = PlatformAssetSuffix();
         var match = suffix.Length > 0
-            ? release.Assets.FirstOrDefault(a =>
-                a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            ? release.Assets.FirstOrDefault(a => a.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             : null;
+        if (match is null && suffix.Contains("x86-64-v3", StringComparison.Ordinal))
+        {
+            var fallbackSuffix = suffix.Replace("x86-64-v3", "x86-64-v2", StringComparison.Ordinal);
+            match = release.Assets.FirstOrDefault(a => a.Name.EndsWith(fallbackSuffix, StringComparison.OrdinalIgnoreCase));
+        }
 
         if (match is not null)
         {
@@ -959,8 +976,6 @@ public sealed class CoreService : IDisposable
             Diag.Log($"CoreService: no asset ends with '{suffix}' ({release.Assets.Count} assets)");
         }
 
-        // String containment is not a version comparison: "1.1.10" contains "1.1.1",
-        // which used to hide every update after the first one.
         release.HasUpdate = AppUpdateService.IsNewer(release.TagName, currentVersion);
         return release;
     }
@@ -968,12 +983,15 @@ public sealed class CoreService : IDisposable
     internal static async Task<(bool Ok, string Error)> VerifyArchiveAsync(
         CoreRelease release, string archivePath, CancellationToken ct = default)
     {
-        if (release.AssetSize > 0)
-        {
-            var downloaded = new FileInfo(archivePath).Length;
-            if (downloaded != release.AssetSize)
-                return (false, $"Downloaded size mismatch ({downloaded} != {release.AssetSize}).");
-        }
+        var size = new FileInfo(archivePath).Length;
+        var actual = await AtomicFile.ComputeSha256Async(archivePath, ct);
+        return VerifyArchiveDigest(release, size, actual);
+    }
+
+    private static (bool Ok, string Error) VerifyArchiveDigest(CoreRelease release, long downloadedSize, string actualSha256)
+    {
+        if (release.AssetSize > 0 && downloadedSize != release.AssetSize)
+            return (false, $"Downloaded size mismatch ({downloadedSize} != {release.AssetSize}).");
 
         if (string.IsNullOrWhiteSpace(release.AssetDigest))
         {
@@ -981,8 +999,7 @@ public sealed class CoreService : IDisposable
             return (false, "Release asset SHA-256 digest is missing; refusing to install unverified core.");
         }
 
-        var actual = await AtomicFile.ComputeSha256Async(archivePath, ct);
-        if (!AtomicFile.MatchesSha256(actual, release.AssetDigest))
+        if (!AtomicFile.MatchesSha256(actualSha256, release.AssetDigest))
         {
             Diag.Log("CoreService: SHA-256 digest mismatch");
             return (false, "SHA-256 verification failed for downloaded core archive.");
@@ -1018,8 +1035,15 @@ public sealed class CoreService : IDisposable
         AppPaths.RestrictDirectory(tempDir);
         var archivePath = Path.Combine(tempDir, "core.tar.zst");
 
+        Directory.CreateDirectory(AppPaths.CoreDir);
+        var destination = AppPaths.BundledCorePath;
+        var uniqueSuffix = "." + Guid.NewGuid().ToString("N") + ".new";
+        var staged = OperatingSystem.IsWindows() ? destination + uniqueSuffix + ".exe" : destination + uniqueSuffix;
+
         try
         {
+            long downloaded;
+            string actualSha256;
             using (var response = await SafeHttp.SendAsync(
                        release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct, TimeSpan.FromMinutes(10)))
             {
@@ -1027,71 +1051,56 @@ public sealed class CoreService : IDisposable
                     return (false, $"Core archive exceeds the {MaxArchiveBytes / (1024 * 1024)} MB limit.");
                 var total = response.Content.Headers.ContentLength ?? release.AssetSize;
                 await using var source = await response.Content.ReadAsStreamAsync(ct);
-                await using var target = File.Create(archivePath);
-                await AtomicFile.CopyAsync(source, target, MaxArchiveBytes, total, progress, ct);
+                await using var target = new FileStream(archivePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous);
+                (downloaded, actualSha256) = await AtomicFile.CopyAndHashSha256Async(source, target, MaxArchiveBytes, total, progress, ct);
             }
 
-            var (verified, verifyError) = await VerifyArchiveAsync(release, archivePath, ct);
+            var (verified, verifyError) = VerifyArchiveDigest(release, downloaded, actualSha256);
             if (!verified)
                 return (false, verifyError);
 
-            string? coreEntry = null;
-            await using (var compressed = File.OpenRead(archivePath))
+            // Stream-extract directly to the staged file next to the target binary (eliminates extra copy).
+            long extractedBytes = 0;
+            var foundCore = false;
+            await using (var compressed = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
             await using (var decompressor = new DecompressionStream(compressed))
             await using (var bounded = new BoundedReadStream(decompressor, MaxArchiveBytes, leaveOpen: true))
             using (var reader = new TarReader(bounded))
             {
+                var expected = OperatingSystem.IsWindows() ? "shadowsocks-go.exe" : "shadowsocks-go";
                 TarEntry? entry;
                 while ((entry = await reader.GetNextEntryAsync(copyData: false, ct)) is not null)
                 {
                     if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
                         continue;
-                    var fileName = Path.GetFileName(entry.Name);
-                    var expected = OperatingSystem.IsWindows() ? "shadowsocks-go.exe" : "shadowsocks-go";
-                    if (!string.Equals(fileName, expected, StringComparison.OrdinalIgnoreCase))
+                    if (!Path.GetFileName(entry.Name.AsSpan()).Equals(expected, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    coreEntry = Path.Combine(tempDir, AppPaths.CoreExecutableName);
-                    await using var output = File.Create(coreEntry);
+                    await using var output = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous);
                     if (entry.DataStream is not null)
-                        await AtomicFile.CopyAsync(entry.DataStream, output, MaxCoreBytes, ct);
+                        extractedBytes = await AtomicFile.CopyAsync(entry.DataStream, output, MaxCoreBytes, ct);
+                    foundCore = true;
                     break;
                 }
             }
 
-            if (coreEntry is null || new FileInfo(coreEntry).Length == 0)
+            if (!foundCore || extractedBytes == 0)
                 return (false, "The archive did not contain a usable shadowsocks-go executable.");
 
-            Directory.CreateDirectory(AppPaths.CoreDir);
-            var destination = AppPaths.BundledCorePath;
+            if (!OperatingSystem.IsWindows())
+                SetExecutable(staged);
 
-            // Stage next to the old binary, prove that the new binary can report its version,
-            // and only then swap it in. A malformed or truncated archive must leave the
-            // working core untouched.
-            var uniqueSuffix = "." + Guid.NewGuid().ToString("N") + ".new";
-            var staged = OperatingSystem.IsWindows() ? destination + uniqueSuffix + ".exe" : destination + uniqueSuffix;
-            try
-            {
-                File.Copy(coreEntry, staged, overwrite: true);
-                if (!OperatingSystem.IsWindows())
-                    SetExecutable(staged);
+            var version = await GetVersionAsync(staged, ct);
+            if (string.IsNullOrEmpty(version))
+                return (false, "The downloaded core failed its version check; the existing core was kept.");
 
-                var version = await GetVersionAsync(staged, ct);
-                if (string.IsNullOrEmpty(version))
-                    return (false, "The downloaded core failed its version check; the existing core was kept.");
+            if (OperatingSystem.IsWindows() && IsRunningSameExecutable(destination))
+                return (false, "Stop shadowsocks-go before replacing the running core executable.");
 
-                if (OperatingSystem.IsWindows() && IsRunningSameExecutable(destination))
-                    return (false, "Stop shadowsocks-go before replacing the running core executable.");
-
-                AtomicFile.Replace(staged, destination);
-                if (!OperatingSystem.IsWindows())
-                    SetExecutable(destination);
-                return (true, version);
-            }
-            finally
-            {
-                try { if (File.Exists(staged)) File.Delete(staged); } catch { }
-            }
+            AtomicFile.Replace(staged, destination);
+            if (!OperatingSystem.IsWindows())
+                SetExecutable(destination);
+            return (true, version);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1104,6 +1113,7 @@ public sealed class CoreService : IDisposable
         }
         finally
         {
+            try { if (File.Exists(staged)) File.Delete(staged); } catch { }
             try { Directory.Delete(tempDir, true); } catch { }
         }
     }

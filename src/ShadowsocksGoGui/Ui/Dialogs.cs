@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using ShadowsocksGoGui.Localization;
@@ -15,7 +16,6 @@ public static class Dialogs
 {
     private static Window BuildWindow(string title, Control content, double width = 440, double height = 320, bool canResize = false)
     {
-        var dark = UiKit.IsDark;
         var win = new Window
         {
             Title = title,
@@ -24,7 +24,7 @@ public static class Dialogs
             CanMinimize = false,
             CanMaximize = canResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Background = new SolidColorBrush(dark ? Color.Parse("#191C22") : Colors.White),
+            Background = UiKit.CardBgBrush,
             Content = new Border
             {
                 Padding = new Thickness(22),
@@ -59,7 +59,7 @@ public static class Dialogs
     private static TextBlock ErrorLabel()
     {
         var tb = UiKit.Text("", "caption", wrap: true);
-        tb.Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#DC2626"));
+        tb.Foreground = UiKit.DangerBrush;
         tb.IsVisible = false;
         return tb;
     }
@@ -357,9 +357,9 @@ public static class Dialogs
         {
             Text = json,
             AcceptsReturn = true,
-            FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
+            FontFamily = UiKit.MonoFont,
             FontSize = 12,
-            TextWrapping = Avalonia.Media.TextWrapping.NoWrap,
+            TextWrapping = TextWrapping.NoWrap,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Top,
@@ -383,7 +383,7 @@ public static class Dialogs
         win.MinWidth = 520;
         win.MinHeight = 420;
         string? result = null;
-        var row = ButtonRow(win, () =>
+        bool TryValidate()
         {
             if (validate is null)
                 return true;
@@ -392,11 +392,22 @@ public static class Dialogs
                 return true;
             ShowFieldError(box, error, err);
             return false;
-        }, () =>
+        }
+        void Accept()
         {
             result = box.Text;
             win.Close(true);
-        }, "profiles.applyRaw");
+        }
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && (e.KeyModifiers & KeyModifiers.Control) != 0)
+            {
+                e.Handled = true;
+                if (TryValidate())
+                    Accept();
+            }
+        };
+        var row = ButtonRow(win, TryValidate, Accept, "profiles.applyRaw");
         Grid.SetRow(header, 0);
         Grid.SetRow(box, 1);
         Grid.SetRow(error, 2);
@@ -418,8 +429,8 @@ public static class Dialogs
             Text = text,
             IsReadOnly = true,
             AcceptsReturn = true,
-            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-            FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = UiKit.MonoFont,
             FontSize = 12,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
@@ -463,7 +474,7 @@ public static class Dialogs
         if (owner is null)
             return false;
 
-        var monoFont = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace");
+        var monoFont = UiKit.MonoFont;
         var list = new StackPanel { Spacing = 8 };
         if (diffs.Count == 0)
         {
@@ -473,15 +484,15 @@ public static class Dialogs
         {
             foreach (var item in diffs)
             {
-                var (tagKey, color) = item.Kind switch
+                var (tagKey, colorBrush) = item.Kind switch
                 {
-                    ConfigDiffKind.Added => ("ui.diffAdded", "#16A34A"),
-                    ConfigDiffKind.Removed => ("ui.diffRemoved", "#DC2626"),
-                    _ => ("ui.diffChanged", "#D97706"),
+                    ConfigDiffKind.Added => ("ui.diffAdded", UiKit.SuccessSolidBrush),
+                    ConfigDiffKind.Removed => ("ui.diffRemoved", UiKit.DangerSolidBrush),
+                    _ => ("ui.diffChanged", UiKit.WarningSolidBrush),
                 };
 
                 var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                headerRow.Children.Add(UiKit.Badge(Loc.T(tagKey), color));
+                headerRow.Children.Add(UiKit.Badge(Loc.T(tagKey), colorBrush));
                 var pathText = new SelectableTextBlock
                 {
                     Text = item.DisplayPath,
@@ -503,7 +514,7 @@ public static class Dialogs
                         Text = "- " + item.Before,
                         FontFamily = monoFont,
                         FontSize = 11.5,
-                        Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#B91C1C")),
+                        Foreground = UiKit.DiffRemovedBrush,
                         TextWrapping = TextWrapping.Wrap,
                     });
                 }
@@ -514,7 +525,7 @@ public static class Dialogs
                         Text = "+ " + item.After,
                         FontFamily = monoFont,
                         FontSize = 11.5,
-                        Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#4ADE80" : "#15803D")),
+                        Foreground = UiKit.DiffAddedBrush,
                         TextWrapping = TextWrapping.Wrap,
                     });
                 }
@@ -524,8 +535,8 @@ public static class Dialogs
                     Child = cardBody,
                     Padding = new Thickness(12, 8),
                     CornerRadius = new CornerRadius(8),
-                    Background = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#1F242D") : Color.Parse("#F8FAFC")),
-                    BorderBrush = new SolidColorBrush(Color.Parse(color)),
+                    Background = UiKit.DiffCardBgBrush,
+                    BorderBrush = colorBrush,
                     BorderThickness = new Thickness(3, 1, 1, 1),
                 });
             }

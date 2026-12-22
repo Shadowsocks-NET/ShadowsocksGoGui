@@ -171,7 +171,7 @@ dotnet publish src/ShadowsocksGoGui/ShadowsocksGoGui.csproj `
   -c Release -r win-x64 --self-contained false -o publish/win-x64
 ```
 
-For a self-contained portable build (uncompressed single-file managed bundle + side-by-side native libraries, no runtime temp extraction), set `--self-contained true` and add `-p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:EnableCompressionInSingleFile=false`. Use the corresponding RID for macOS/Linux, such as `osx-arm64` or `linux-x64`.
+For a self-contained portable build (trimmed, ReadyToRun-precompiled, uncompressed single-file managed bundle + side-by-side native libraries, no runtime temp extraction), set `--self-contained true` and add `-p:PublishSingleFile=true -p:PublishTrimmed=true -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=false -p:EnableCompressionInSingleFile=false`. Use the corresponding RID for macOS/Linux, such as `osx-arm64` or `linux-x64` (omit `-p:PublishReadyToRun=true` when cross-compiling across operating systems).
 
 ## Automated releases
 

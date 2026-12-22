@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace ShadowsocksGoGui.Services;
 
@@ -22,7 +23,7 @@ public sealed class CoreCrashWatchdog
 
     public static readonly TimeSpan ResetWindow = TimeSpan.FromMinutes(2);
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private int _attempts;
     private DateTime _lastCrashUtc = DateTime.MinValue;
 

@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.IO;
 using System.Text.RegularExpressions;
 
@@ -8,8 +9,11 @@ namespace ShadowsocksGoGui.Services;
 /// Display helpers for values that may contain bearer tokens: subscription URLs,
 /// signed rule-set URLs, and core log fields that reveal browsing destinations.
 /// </summary>
-public static class PrivacyText
+public static partial class PrivacyText
 {
+    private static readonly SearchValues<string> RedactableLogFields = SearchValues.Create(
+        ["targetAddress", "username"], StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Returns a URL with the path and query hidden, e.g. https://example.com/….</summary>
     public static string RedactUrl(string url)
     {
@@ -38,9 +42,8 @@ public static class PrivacyText
         return Path.GetFileName(source);
     }
 
-    private static readonly Regex AnyHttpUrl = new(
-        @"https?://[^\s""'<>]+",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"https?://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AnyHttpUrlRegex();
 
     /// <summary>Replaces every occurrence of a secret (usually the subscription URL) in text.</summary>
     public static string Scrub(string secret, string text)
@@ -61,7 +64,7 @@ public static class PrivacyText
         }
 
         // Also redact any redirected or canonicalized HTTP(S) URLs present in the error message.
-        return AnyHttpUrl.Replace(result, static match =>
+        return AnyHttpUrlRegex().Replace(result, static match =>
         {
             var raw = match.Value.TrimEnd('.', ',', ';', ')', ']', '\'');
             var trailing = match.Value[raw.Length..];
@@ -71,21 +74,21 @@ public static class PrivacyText
 
     // zap's console encoder emits either JSON ("targetAddress":"host:port") or
     // key=value pairs (targetAddress=host:port) depending on the encoder config.
-    private static readonly Regex TargetAddress = new(
-        @"(?<prefix>""?targetAddress""?\s*[:=]\s*)(?:""(?:\\.|[^""\\])*""|[^\s,}]+)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"(?<prefix>""?targetAddress""?\s*[:=]\s*)(?:""(?:\\.|[^""\\])*""|[^\s,}]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TargetAddressRegex();
 
-    private static readonly Regex Username = new(
-        @"(?<prefix>""?username""?\s*[:=]\s*)(?:""(?:\\.|[^""\\])*""|[^\s,}]+)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"(?<prefix>""?username""?\s*[:=]\s*)(?:""(?:\\.|[^""\\])*""|[^\s,}]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex UsernameRegex();
 
     /// <summary>Removes destination host names and usernames from a core log line.</summary>
     public static string RedactLogLine(string line)
     {
-        if (string.IsNullOrEmpty(line))
+        if (string.IsNullOrEmpty(line) || !line.AsSpan().ContainsAny(RedactableLogFields))
             return line;
-        line = TargetAddress.Replace(line, "${prefix}<redacted>");
-        line = Username.Replace(line, "${prefix}<redacted>");
+        if (line.Contains("targetAddress", StringComparison.OrdinalIgnoreCase))
+            line = TargetAddressRegex().Replace(line, "${prefix}<redacted>");
+        if (line.Contains("username", StringComparison.OrdinalIgnoreCase))
+            line = UsernameRegex().Replace(line, "${prefix}<redacted>");
         return line;
     }
 }

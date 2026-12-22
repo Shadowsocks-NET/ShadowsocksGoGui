@@ -233,11 +233,7 @@ public static class AppHost
 
         ActiveProfileModifiedWhileRunning = modified;
         RunningConfigDiffs = diffs;
-        var paths = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in diffs)
-            if (item.Path.Length > 0)
-                paths.Add(item.Path);
-        RunningConfigChangedPaths = paths;
+        RunningConfigChangedPaths = ConfigDiff.BuildChangedPathIndex(diffs);
 
         if (prevModified != modified || !DiffListsEqual(prevDiffs, diffs))
             RestartNeededChanged?.Invoke(null, EventArgs.Empty);
@@ -341,14 +337,73 @@ public static class AppHost
 
     public static void OpenInExplorer(string path)
     {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = OperatingSystem.IsWindows()
+                    ? "explorer.exe"
+                    : OperatingSystem.IsMacOS() ? "open" : "xdg-open",
+                UseShellExecute = false,
+            };
+            psi.ArgumentList.Add(path);
+            System.Diagnostics.Process.Start(psi);
+        }
+        catch
+        {
+        }
+    }
+
+    public static bool TryOpenTextFile(string path, out string error)
+    {
+        error = "";
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = OperatingSystem.IsWindows()
+                    ? "notepad.exe"
+                    : OperatingSystem.IsMacOS() ? "open" : "xdg-open",
+                UseShellExecute = false,
+            };
+            psi.ArgumentList.Add(path);
+            System.Diagnostics.Process.Start(psi);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public static void OpenHttpsUrl(string url)
+    {
+        if (!SafeHttp.TryParseHttps(url, out var uri, out _))
+            return;
         try
         {
             if (OperatingSystem.IsWindows())
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
-            else if (OperatingSystem.IsMacOS())
-                System.Diagnostics.Process.Start("open", $"\"{path}\"");
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri)
+                {
+                    UseShellExecute = true,
+                });
+            }
             else
-                System.Diagnostics.Process.Start("xdg-open", $"\"{path}\"");
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = OperatingSystem.IsMacOS() ? "open" : "xdg-open",
+                    UseShellExecute = false,
+                };
+                psi.ArgumentList.Add(uri.AbsoluteUri);
+                System.Diagnostics.Process.Start(psi);
+            }
         }
         catch
         {

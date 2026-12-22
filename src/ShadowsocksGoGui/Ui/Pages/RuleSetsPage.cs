@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -23,6 +24,8 @@ public sealed class RuleSetsPage : UserControl, IDisposable
     private readonly StackPanel _prefixHost = new() { Spacing = 2 };
     private readonly StackPanel _catalogHost = new() { Spacing = 12 };
     private readonly TextBlock _status = UiKit.Text("", "caption", wrap: true);
+    private Button? _downloadPackButton;
+    private Button? _updateAllButton;
     private string _selectedGeoIpVariant = "country";
     private bool _busy;
     private bool _disposed;
@@ -87,17 +90,24 @@ public sealed class RuleSetsPage : UserControl, IDisposable
     {
         _status.Text = text;
         _status.IsVisible = text.Length > 0;
-        _status.Foreground = isError
-            ? new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#DC2626"))
-            : new SolidColorBrush(UiKit.SecondaryColor);
+        _status.Foreground = isError ? UiKit.DangerBrush : UiKit.SecondaryBrush;
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        if (_downloadPackButton is not null) _downloadPackButton.IsEnabled = !busy;
+        if (_updateAllButton is not null) _updateAllButton.IsEnabled = !busy;
     }
 
     private Control BuildFrameworkCard()
     {
+        _downloadPackButton = UiKit.Button("rules.downloadPack", () => _ = DownloadRecommendedPackAsync(), "primary");
+        _updateAllButton = UiKit.Button("rules.downloadAll", () => _ = UpdateAllAsync(), "ghost");
         var actions = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
-        actions.Children.Add(Pad(UiKit.Button("rules.downloadPack", () => _ = DownloadRecommendedPackAsync(), "primary")));
+        actions.Children.Add(Pad(_downloadPackButton));
         actions.Children.Add(Pad(UiKit.Button("rules.applyFramework", () => _ = ApplyFrameworkAsync(), "ghost")));
-        actions.Children.Add(Pad(UiKit.Button("rules.downloadAll", () => _ = UpdateAllAsync(), "ghost")));
+        actions.Children.Add(Pad(_updateAllButton));
 
         return UiKit.Card(UiKit.Stack(6,
             UiKit.SectionHeader("rules.frameworkTitle", "rules.frameworkDesc"),
@@ -186,7 +196,7 @@ public sealed class RuleSetsPage : UserControl, IDisposable
         if (geo.LastError.Length > 0)
         {
             var err = UiKit.Text(geo.LastError, "caption", wrap: true);
-            err.Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#DC2626"));
+            err.Foreground = UiKit.DangerBrush;
             meta.Children.Add(err);
         }
 
@@ -255,7 +265,7 @@ public sealed class RuleSetsPage : UserControl, IDisposable
         if (info.LastError.Length > 0)
         {
             var err = UiKit.Text(info.LastError, "caption", wrap: true);
-            err.Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#DC2626"));
+            err.Foreground = UiKit.DangerBrush;
             meta.Children.Add(err);
         }
 
@@ -326,11 +336,9 @@ public sealed class RuleSetsPage : UserControl, IDisposable
                 Padding = new Thickness(12),
                 Margin = new Thickness(0, 0, 8, 8),
                 CornerRadius = new CornerRadius(10),
-                BorderBrush = new SolidColorBrush(isInstalled
-                    ? (UiKit.IsDark ? Color.Parse("#24533A") : Color.Parse("#BBF7D0"))
-                    : UiKit.BorderColor),
+                BorderBrush = isInstalled ? UiKit.InstalledBorderBrush : UiKit.BorderBrush,
                 BorderThickness = new Thickness(1),
-                Background = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#1E222A") : Color.Parse("#FBFCFD")),
+                Background = UiKit.ItemBgBrush,
             };
             wrap.Children.Add(card);
         }
@@ -362,31 +370,68 @@ public sealed class RuleSetsPage : UserControl, IDisposable
     {
         if (_busy)
             return;
-        _busy = true;
+        SetBusy(true);
         try
         {
             var presets = RuleSetService.Catalog.Where(p => p.Recommended).ToList();
             var total = presets.Count + 1; // + Country.mmdb
             var succeeded = 0;
             var failed = 0;
-            var step = 0;
+            var completed = 0;
+
+            using var gate = new SemaphoreSlim(4, 4);
+            var tasks = new List<Task>(total);
 
             foreach (var preset in presets)
             {
-                step++;
-                if (!_disposed)
-                    SetStatus(Loc.F("rules.packProgress", step, total, preset.Name));
-                var (ok, _) = await DownloadPresetCoreAsync(preset);
-                if (ok) succeeded++;
-                else failed++;
+                var info = PreparePresetInfo(preset);
+                tasks.Add(Task.Run(async () =>
+                {
+                    await gate.WaitAsync();
+                    try
+                    {
+                        var (ok, _) = await RuleSetService.DownloadAsync(info, deferSave: true);
+                        if (ok) Interlocked.Increment(ref succeeded);
+                        else Interlocked.Increment(ref failed);
+                        var done = Interlocked.Increment(ref completed);
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (!_disposed)
+                                SetStatus(Loc.F("rules.packProgress", done, total, preset.Name));
+                        });
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }));
             }
 
-            step++;
-            if (!_disposed)
-                SetStatus(Loc.F("rules.packProgress", step, total, "Country.mmdb"));
-            var (geoOk, _) = await RuleSetService.DownloadGeoIpAsync(_selectedGeoIpVariant);
-            if (geoOk) succeeded++;
-            else failed++;
+            var variant = _selectedGeoIpVariant;
+            tasks.Add(Task.Run(async () =>
+            {
+                await gate.WaitAsync();
+                try
+                {
+                    var (geoOk, _) = await RuleSetService.DownloadGeoIpAsync(variant, deferSave: true);
+                    if (geoOk) Interlocked.Increment(ref succeeded);
+                    else Interlocked.Increment(ref failed);
+                    var done = Interlocked.Increment(ref completed);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!_disposed)
+                            SetStatus(Loc.F("rules.packProgress", done, total, "Country.mmdb"));
+                    });
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }));
+
+            SetStatus(Loc.F("rules.packProgress", 0, total, presets.Count > 0 ? presets[0].Name : "Country.mmdb"));
+            await Task.WhenAll(tasks);
+            RuleSetService.Save();
 
             if (!_disposed)
                 SetStatus(Loc.F("rules.packDone", succeeded, failed), isError: failed > 0);
@@ -399,7 +444,7 @@ public sealed class RuleSetsPage : UserControl, IDisposable
         }
         finally
         {
-            _busy = false;
+            SetBusy(false);
         }
     }
 
@@ -456,33 +501,73 @@ public sealed class RuleSetsPage : UserControl, IDisposable
     {
         if (_busy)
             return;
-        _busy = true;
+        SetBusy(true);
         try
         {
             var sets = RuleSetService.All().Where(s => !string.IsNullOrWhiteSpace(s.SourceUrl)).ToList();
             var geo = RuleSetService.GetGeoIp();
             var includeGeo = geo.Exists && !string.IsNullOrWhiteSpace(geo.SourceUrl);
+            var total = sets.Count + (includeGeo ? 1 : 0);
+            if (total == 0)
+            {
+                SetStatus(Loc.F("rules.downloadAllDone", 0, 0));
+                return;
+            }
+
             var succeeded = 0;
             var failed = 0;
+            using var gate = new SemaphoreSlim(4, 4);
+            var tasks = new List<Task>(total);
 
             foreach (var info in sets)
             {
-                if (!_disposed)
-                    SetStatus(Loc.F("rules.downloading", info.Name));
-                var (ok, _) = await RuleSetService.DownloadAsync(info);
-                if (ok) succeeded++;
-                else failed++;
+                tasks.Add(Task.Run(async () =>
+                {
+                    await gate.WaitAsync();
+                    try
+                    {
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (!_disposed)
+                                SetStatus(Loc.F("rules.downloading", info.Name));
+                        });
+                        var (ok, _) = await RuleSetService.DownloadAsync(info, deferSave: true);
+                        if (ok) Interlocked.Increment(ref succeeded);
+                        else Interlocked.Increment(ref failed);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }));
             }
 
             if (includeGeo)
             {
-                if (!_disposed)
-                    SetStatus(Loc.F("rules.downloading", "Country.mmdb"));
                 var customUrl = geo.Variant == "custom" ? geo.SourceUrl : null;
-                var (ok, _) = await RuleSetService.DownloadGeoIpAsync(geo.Variant, customUrl);
-                if (ok) succeeded++;
-                else failed++;
+                tasks.Add(Task.Run(async () =>
+                {
+                    await gate.WaitAsync();
+                    try
+                    {
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (!_disposed)
+                                SetStatus(Loc.F("rules.downloading", "Country.mmdb"));
+                        });
+                        var (ok, _) = await RuleSetService.DownloadGeoIpAsync(geo.Variant, customUrl, deferSave: true);
+                        if (ok) Interlocked.Increment(ref succeeded);
+                        else Interlocked.Increment(ref failed);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }));
             }
+
+            await Task.WhenAll(tasks);
+            RuleSetService.Save();
 
             if (!_disposed)
                 SetStatus(Loc.F("rules.downloadAllDone", succeeded, failed), isError: failed > 0);
@@ -495,7 +580,7 @@ public sealed class RuleSetsPage : UserControl, IDisposable
         }
         finally
         {
-            _busy = false;
+            SetBusy(false);
         }
     }
 
@@ -804,12 +889,18 @@ public sealed class RuleSetsPage : UserControl, IDisposable
         }
     }
 
-    private async Task<(bool Ok, string Message)> DownloadPresetCoreAsync(RulePreset preset)
+    private static RuleSetInfo PreparePresetInfo(RulePreset preset)
     {
         var existing = RuleSetService.Find(preset.Kind, preset.Name);
         var info = existing ?? RuleSetService.CreateEmpty(preset.Kind, preset.Name, preset.Format);
         info.Format = preset.Format;
         info.SourceUrl = preset.Url;
+        return info;
+    }
+
+    private async Task<(bool Ok, string Message)> DownloadPresetCoreAsync(RulePreset preset)
+    {
+        var info = PreparePresetInfo(preset);
         var progress = new Progress<string>(msg =>
         {
             if (!_disposed)

@@ -5,11 +5,9 @@ using System.Formats.Tar;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -40,26 +38,22 @@ public sealed class AppUpdateResult
 }
 
 /// <summary>Update failure whose message is short enough to show directly in the UI.</summary>
-public sealed class AppUpdateException : Exception
-{
-    public AppUpdateException(string message, Exception? inner = null) : base(message, inner)
-    {
-    }
-}
+public sealed class AppUpdateException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>
 /// Checks the GUI's own GitHub releases and stages a new portable build (exe plus side-by-side native libraries).
 /// The running files are replaced by a detached PowerShell helper after the app exits.
 /// </summary>
-public static class AppUpdateService
+public static partial class AppUpdateService
 {
     private const string Repo = "Shadowsocks-NET/ShadowsocksGoGui";
     private const string ExpectedExeName = "ShadowsocksGoGui.exe";
     private const string BackupDirName = "ShadowsocksGoGui.old";
     private const string SwapDirName = "ShadowsocksGoGui.new";
     private const string ReleasesUrl = "https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases";
+    private const string GitHubAccept = "application/vnd.github+json";
 
-    /// <summary>Upper bound for the downloaded archive; uncompressed portable packages are ~110 MB raw and ~30-45 MB compressed.</summary>
+    /// <summary>Upper bound for the downloaded archive; portable packages are ~30-50 MB raw and ~12-25 MB compressed.</summary>
     private const long MaxArchiveBytes = 512L * 1024 * 1024;
 
     /// <summary>Upper bound for any single extracted file.</summary>
@@ -71,20 +65,8 @@ public static class AppUpdateService
     /// <summary>Upper bound for the number of files in a portable package.</summary>
     private const int MaxExtractedFileCount = 64;
 
-    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    };
-
-    // Must be declared before CurrentVersion: static field initializers run in textual
-    // order, and ReadCurrentVersion -> ParseVersion reads this regex. When it lived at the
-    // bottom of the file it was still null while CurrentVersion initialized, the resulting
-    // NullReferenceException was swallowed by ReadCurrentVersion, and every build since
-    // v1.4.2 reported its version as 0.0.0.
-    private static readonly Regex VersionPattern = new(@"(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?", RegexOptions.CultureInvariant)]
+    private static partial Regex VersionPatternRegex();
 
     public static Version CurrentVersion { get; } = ReadCurrentVersion();
 
@@ -176,26 +158,14 @@ public static class AppUpdateService
 
         if (File.Exists(legacyFile))
         {
-            try
-            {
-                File.Delete(legacyFile);
-            }
-            catch (Exception ex)
-            {
-                errors.Add(ex.Message);
-            }
+            try { File.Delete(legacyFile); }
+            catch (Exception ex) { errors.Add(ex.Message); }
         }
 
         if (Directory.Exists(backupDir))
         {
-            try
-            {
-                Directory.Delete(backupDir, recursive: true);
-            }
-            catch (Exception ex)
-            {
-                errors.Add(ex.Message);
-            }
+            try { Directory.Delete(backupDir, recursive: true); }
+            catch (Exception ex) { errors.Add(ex.Message); }
         }
 
         if (errors.Count > 0)
@@ -252,10 +222,14 @@ public static class AppUpdateService
         Exception apiError;
         try
         {
-            var json = await GetStringWithFallbackAsync(apiUrl, TimeSpan.FromSeconds(20), ct);
+            var json = await SafeHttp.GetStringAsync(apiUrl, ct, timeout: TimeSpan.FromSeconds(20), accept: GitHubAccept);
             return ParseReleaseJson(json);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (InvalidOperationException)
         {
             throw;
         }
@@ -276,20 +250,17 @@ public static class AppUpdateService
         {
             throw;
         }
+        catch (InvalidOperationException)
+        {
+            throw;
+        }
         catch (Exception webError)
         {
             Diag.Exception("AppUpdateService.CheckLatestReleaseWeb", webError);
             throw new AppUpdateException(
-                $"API: {RootMessage(apiError)} | github.com: {RootMessage(webError)}",
+                $"API: {SafeHttp.RootMessage(apiError)} | github.com: {SafeHttp.RootMessage(webError)}",
                 new AggregateException(apiError, webError));
         }
-    }
-
-    private static string RootMessage(Exception ex)
-    {
-        var root = ex.GetBaseException();
-        var message = root.Message;
-        return string.IsNullOrWhiteSpace(message) ? root.GetType().Name : message;
     }
 
     private static AppUpdateRelease ParseReleaseJson(string json)
@@ -359,8 +330,12 @@ public static class AppUpdateService
 
     private static async Task<AppUpdateRelease> CheckLatestReleaseFromWebAsync(CancellationToken ct)
     {
-        var url = $"https://github.com/{Repo}/releases/latest";
-        var resolvedUri = await ResolveReleaseRedirectWithFallbackAsync(url, TimeSpan.FromSeconds(20), ct);
+        const string url = $"https://github.com/{Repo}/releases/latest";
+        var resolvedUri = await SafeHttp.ResolveRedirectAsync(
+            url,
+            static uri => ParseTagFromReleasePageUrl(uri.ToString()) is not null,
+            ct,
+            TimeSpan.FromSeconds(20));
         var tag = ParseTagFromReleasePageUrl(resolvedUri.ToString());
         if (tag is null)
             throw new HttpRequestException("Could not read the latest release tag from GitHub.");
@@ -396,7 +371,7 @@ public static class AppUpdateService
         return tag.Length > 0 && !tag.Contains('/') ? tag : null;
     }
 
-    /// <summary>Downloads, verifies and extracts the portable exe into a staging folder.</summary>
+    /// <summary>Downloads, verifies (single-pass inline SHA-256) and extracts the portable exe into a staging folder.</summary>
     public static async Task<AppUpdateResult> DownloadAsync(
         AppUpdateRelease release,
         IProgress<(long Received, long Total)>? progress = null,
@@ -425,27 +400,23 @@ public static class AppUpdateService
 
         try
         {
-            using (var tracked = await SendWithFallbackAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead,
-                       TimeSpan.FromMinutes(10), ct))
+            long downloaded;
+            string actualSha256;
+            using (var response = await SafeHttp.SendAsync(
+                       release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct, TimeSpan.FromMinutes(10)))
             {
-                var response = tracked.Response;
-                response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength is > MaxArchiveBytes)
                     return Fail(stagingDir, inPlacePayloadDir, $"Archive exceeds the {MaxArchiveBytes / (1024 * 1024)} MB limit.");
                 var total = response.Content.Headers.ContentLength ?? release.AssetSize;
                 await using var source = await response.Content.ReadAsStreamAsync(ct);
-                await using var target = File.Create(archivePath);
-                await AtomicFile.CopyAsync(source, target, MaxArchiveBytes, total, progress, ct);
+                await using var target = new FileStream(archivePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous);
+                (downloaded, actualSha256) = await AtomicFile.CopyAndHashSha256Async(source, target, MaxArchiveBytes, total, progress, ct);
             }
 
-            if (release.AssetSize > 0)
-            {
-                var downloaded = new FileInfo(archivePath).Length;
-                if (downloaded != release.AssetSize)
-                    return Fail(stagingDir, inPlacePayloadDir, $"Downloaded size mismatch ({downloaded} != {release.AssetSize}).");
-            }
+            if (release.AssetSize > 0 && downloaded != release.AssetSize)
+                return Fail(stagingDir, inPlacePayloadDir, $"Downloaded size mismatch ({downloaded} != {release.AssetSize}).");
 
-            if (!await VerifyArchiveAsync(release, archivePath, ct))
+            if (!await VerifyArchiveDigestAsync(release, actualSha256, ct))
                 return Fail(stagingDir, inPlacePayloadDir, "SHA-256 verification failed.");
 
             var payloadDir = inPlacePayloadDir ?? Path.Combine(stagingDir, "payload");
@@ -456,13 +427,7 @@ public static class AppUpdateService
             if (staged is null)
                 return Fail(stagingDir, inPlacePayloadDir, "The archive did not contain ShadowsocksGoGui.exe.");
 
-            try
-            {
-                File.Delete(archivePath);
-            }
-            catch
-            {
-            }
+            try { File.Delete(archivePath); } catch { }
             if (inPlacePayloadDir is not null)
                 TryDeleteDirectory(stagingDir);
 
@@ -572,7 +537,7 @@ public static class AppUpdateService
             psi.ArgumentList.Add("-File");
             psi.ArgumentList.Add(scriptPath);
             psi.ArgumentList.Add("-ParentPid");
-            psi.ArgumentList.Add(Environment.ProcessId.ToString());
+            psi.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
             psi.ArgumentList.Add("-Target");
             psi.ArgumentList.Add(target);
             psi.ArgumentList.Add("-PayloadDir");
@@ -599,199 +564,15 @@ public static class AppUpdateService
         }
     }
 
-    private static HttpClient CreateHttpClient(TimeSpan timeout, Uri? proxy)
-    {
-        // Explicit proxy before the first request; see CoreWebProxy for why the ambient
-        // system proxy cannot be relied on. A null proxy forces a direct connection.
-        // Redirects are followed manually so an https -> http downgrade can never happen.
-        var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            AutomaticDecompression = DecompressionMethods.All,
-            ConnectTimeout = TimeSpan.FromSeconds(20),
-            UseProxy = proxy is not null,
-            Proxy = proxy is not null ? new WebProxy(proxy) : null,
-        };
-        var http = new HttpClient(handler) { Timeout = timeout };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("ShadowsocksGoGui/" + CurrentVersionText);
-        http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-        return http;
-    }
-
-    private static bool IsRedirect(HttpStatusCode statusCode) =>
-        statusCode is HttpStatusCode.MovedPermanently
-            or HttpStatusCode.Found
-            or HttpStatusCode.SeeOther
-            or HttpStatusCode.TemporaryRedirect
-            or HttpStatusCode.PermanentRedirect;
-
-    private static Uri ResolveHttpsRedirect(Uri current, HttpResponseMessage response)
-    {
-        var location = response.Headers.Location
-            ?? throw new HttpRequestException("Redirect response has no Location header.");
-        Uri? next;
-        if (location.IsAbsoluteUri)
-        {
-            next = location;
-        }
-        else if (!Uri.TryCreate(current, location, out next))
-        {
-            throw new HttpRequestException("Redirect response has an invalid Location header.");
-        }
-        if (!string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Refusing to follow a redirect from https to a non-HTTPS URL.");
-        return next;
-    }
-
-    private static async Task<HttpResponseMessage> SendFollowingHttpsRedirectsAsync(
-        HttpClient http, Uri destination, HttpCompletionOption completion, CancellationToken ct)
-    {
-        const int maxRedirects = 5;
-        var current = destination;
-        for (var hop = 0; hop <= maxRedirects; hop++)
-        {
-            var response = await http.GetAsync(current, completion, ct);
-            if (!IsRedirect(response.StatusCode))
-                return response;
-            try
-            {
-                current = ResolveHttpsRedirect(current, response);
-            }
-            finally
-            {
-                response.Dispose();
-            }
-        }
-        throw new HttpRequestException("Too many redirects.");
-    }
-
-    /// <summary>Follows HTTPS redirects on github.com without downloading HTML page bodies.</summary>
-    private static async Task<Uri> ResolveReleaseRedirectWithFallbackAsync(
-        string url, TimeSpan timeout, CancellationToken ct)
-    {
-        if (!SafeHttp.TryParseHttps(url, out var destination, out var parseError))
-            throw new AppUpdateException(parseError);
-
-        var failures = new List<string>();
-        Exception? lastError = null;
-        foreach (var route in CoreWebProxy.GetRoutes(destination))
-        {
-            using var http = CreateHttpClient(timeout, route.ProxyUri);
-            try
-            {
-                var current = destination;
-                for (var hop = 0; hop <= 5; hop++)
-                {
-                    using var response = await http.GetAsync(current, HttpCompletionOption.ResponseHeadersRead, ct);
-                    if (IsRedirect(response.StatusCode))
-                    {
-                        current = ResolveHttpsRedirect(current, response);
-                        if (ParseTagFromReleasePageUrl(current.ToString()) is not null)
-                            return current;
-                        continue;
-                    }
-                    response.EnsureSuccessStatusCode();
-                    return response.RequestMessage?.RequestUri ?? current;
-                }
-                throw new HttpRequestException("Too many redirects.");
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                Diag.Exception($"AppUpdateService.Redirect via {route.Name}", ex);
-                lastError = ex;
-                var reason = ex is TaskCanceledException ? "timed out" : RootMessage(ex);
-                failures.Add($"{route.Name}: {reason}");
-            }
-        }
-
-        throw new AppUpdateException(string.Join("; ", failures), lastError);
-    }
-
     /// <summary>
-    /// Response plus the HttpClient that produced it, so a streamed body keeps its
-    /// connection pool alive until the caller disposes the pair.
+    /// Verifies the downloaded archive using the inline SHA-256 computed during download.
+    /// Prefers the per-asset digest GitHub exposes; falls back to SHA256SUMS.txt otherwise.
     /// </summary>
-    private sealed class TrackedResponse : IDisposable
+    private static async Task<bool> VerifyArchiveDigestAsync(AppUpdateRelease release, string actualSha256, CancellationToken ct)
     {
-        private readonly HttpClient _client;
-        public HttpResponseMessage Response { get; }
-
-        public TrackedResponse(HttpClient client, HttpResponseMessage response)
-        {
-            _client = client;
-            Response = response;
-        }
-
-        public void Dispose()
-        {
-            Response.Dispose();
-            _client.Dispose();
-        }
-    }
-
-    /// <summary>
-    /// Sends a GET trying every route in order: the core's local HTTP listener, the
-    /// Windows system proxy, then a direct connection. Only transport failures fall
-    /// through to the next route; any HTTP response (even an error status) is returned.
-    /// </summary>
-    private static async Task<TrackedResponse> SendWithFallbackAsync(
-        string url, HttpCompletionOption completion, TimeSpan timeout, CancellationToken ct)
-    {
-        if (!SafeHttp.TryParseHttps(url, out var destination, out var parseError))
-            throw new AppUpdateException(parseError);
-
-        var failures = new List<string>();
-        Exception? lastError = null;
-        foreach (var route in CoreWebProxy.GetRoutes(destination))
-        {
-            var http = CreateHttpClient(timeout, route.ProxyUri);
-            try
-            {
-                var response = await SendFollowingHttpsRedirectsAsync(http, destination, completion, ct);
-                return new TrackedResponse(http, response);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                http.Dispose();
-                throw;
-            }
-            catch (Exception ex)
-            {
-                // A timeout surfaces as TaskCanceledException while the caller's token is live.
-                Diag.Exception($"AppUpdateService.GET via {route.Name}", ex);
-                http.Dispose();
-                lastError = ex;
-                var reason = ex is TaskCanceledException ? "timed out" : RootMessage(ex);
-                failures.Add($"{route.Name}: {reason}");
-            }
-        }
-
-        throw new AppUpdateException(string.Join("; ", failures), lastError);
-    }
-
-    private static async Task<string> GetStringWithFallbackAsync(string url, TimeSpan timeout, CancellationToken ct)
-    {
-        using var tracked = await SendWithFallbackAsync(url, HttpCompletionOption.ResponseContentRead, timeout, ct);
-        tracked.Response.EnsureSuccessStatusCode();
-        return await tracked.Response.Content.ReadAsStringAsync(ct);
-    }
-
-    /// <summary>
-    /// Verifies the downloaded archive. Prefers the per-asset digest GitHub exposes; for releases
-    /// that predate that field it falls back to the SHA256SUMS.txt published by the release workflow.
-    /// </summary>
-    private static async Task<bool> VerifyArchiveAsync(AppUpdateRelease release, string archivePath,
-        CancellationToken ct)
-    {
-        var actual = await AtomicFile.ComputeSha256Async(archivePath, ct);
-
         if (release.AssetDigest is { Length: > 0 } digest)
         {
-            if (AtomicFile.MatchesSha256(actual, digest))
+            if (AtomicFile.MatchesSha256(actualSha256, digest))
                 return true;
             Diag.Log("AppUpdateService: digest mismatch");
             return false;
@@ -803,7 +584,7 @@ public static class AppUpdateService
             if (sums is { Count: > 0 })
             {
                 if (sums.TryGetValue(assetName, out var expected) &&
-                    AtomicFile.MatchesSha256(actual, expected))
+                    AtomicFile.MatchesSha256(actualSha256, expected))
                     return true;
                 Diag.Log($"AppUpdateService: SHA-256 for '{assetName}' missing or mismatched");
                 return false;
@@ -819,17 +600,20 @@ public static class AppUpdateService
         var url = $"https://github.com/{Repo}/releases/download/{Uri.EscapeDataString(tag)}/SHA256SUMS.txt";
         try
         {
-            var text = await GetStringWithFallbackAsync(url, TimeSpan.FromSeconds(20), ct);
+            var text = await SafeHttp.GetStringAsync(url, ct, timeout: TimeSpan.FromSeconds(20));
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var line in text.Split('\n'))
+            foreach (var rawLine in text.AsSpan().EnumerateLines())
             {
-                var parts = line.Trim().Split(new[] { ' ', '\t' }, 2, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length != 2)
+                var line = rawLine.Trim();
+                var split = line.IndexOfAny(' ', '\t');
+                if (split <= 0)
                     continue;
-                var fileName = parts[1].Trim().TrimStart('*');
+                var hash = line.Slice(0, split);
+                var fileName = line.Slice(split + 1).Trim().TrimStart('*');
                 if (fileName.StartsWith("./", StringComparison.Ordinal))
-                    fileName = fileName[2..];
-                map[fileName] = parts[0];
+                    fileName = fileName.Slice(2);
+                if (!fileName.IsEmpty)
+                    map[fileName.ToString()] = hash.ToString();
             }
             return map;
         }
@@ -854,7 +638,7 @@ public static class AppUpdateService
         long totalExtractedBytes = 0;
 
         // Stream zstd decompression directly into TarReader with a hard read cap (no intermediate app.tar on disk).
-        await using var compressed = File.OpenRead(archivePath);
+        await using var compressed = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
         await using var decompressor = new DecompressionStream(compressed);
         await using var bounded = new BoundedReadStream(decompressor, MaxArchiveBytes, leaveOpen: true);
         using var reader = new TarReader(bounded);
@@ -887,7 +671,7 @@ public static class AppUpdateService
                 throw new InvalidDataException($"Archive exceeds the {AtomicFile.FormatByteLimit(MaxExtractedTotalBytes)} total limit.");
 
             var limit = Math.Min(MaxExtractedFileBytes, remainingTotal);
-            await using (var output = File.Create(destPath))
+            await using (var output = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous))
             {
                 if (entry.DataStream is not null)
                     totalExtractedBytes += await AtomicFile.CopyAsync(entry.DataStream, output, limit, ct);
@@ -906,39 +690,33 @@ public static class AppUpdateService
         if (string.IsNullOrWhiteSpace(entryName))
             return false;
 
-        var normalized = entryName.Replace('\\', '/');
+        var normalized = entryName.Replace('\\', '/').AsSpan();
         while (normalized.StartsWith("./", StringComparison.Ordinal))
-            normalized = normalized[2..];
+            normalized = normalized.Slice(2);
 
-        if (normalized.Length == 0 ||
-            normalized is "." or ".." ||
+        if (normalized.IsEmpty ||
+            normalized.Equals(".", StringComparison.Ordinal) ||
+            normalized.Equals("..", StringComparison.Ordinal) ||
             normalized.Contains('/') ||
             normalized.Contains(':') ||
-            normalized.EndsWith('.') ||
-            normalized.EndsWith(' '))
+            normalized[^1] is '.' or ' ')
             return false;
 
-        if (normalized.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        if (normalized.ContainsAny(AppPaths.InvalidFileNameChars))
             return false;
-
-        foreach (var ch in normalized)
-        {
-            if (ch < 0x20)
-                return false;
-        }
 
         var dot = normalized.IndexOf('.');
-        var stem = dot >= 0 ? normalized[..dot] : normalized;
-        if (ReservedDeviceNames.Contains(stem))
+        var stem = dot >= 0 ? normalized.Slice(0, dot) : normalized;
+        if (AppPaths.ReservedDeviceNames.Contains(stem.ToString()))
             return false;
 
-        if (string.Equals(normalized, BackupDirName, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(normalized, SwapDirName, StringComparison.OrdinalIgnoreCase) ||
+        if (normalized.Equals(BackupDirName, StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals(SwapDirName, StringComparison.OrdinalIgnoreCase) ||
             normalized.EndsWith(".old", StringComparison.OrdinalIgnoreCase) ||
             normalized.EndsWith(".new", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        fileName = normalized;
+        fileName = normalized.ToString();
         return true;
     }
 
@@ -970,7 +748,6 @@ public static class AppUpdateService
         }
         catch (Exception ex)
         {
-            // Never fail startup, but leave a trace: a silent 0.0.0 hid a real bug before.
             Diag.Exception("AppUpdateService.ReadCurrentVersion", ex);
             return new Version(0, 0, 0, 0);
         }
@@ -981,7 +758,7 @@ public static class AppUpdateService
         if (string.IsNullOrWhiteSpace(text))
             return null;
 
-        var match = VersionPattern.Match(text);
+        var match = VersionPatternRegex().Match(text);
         if (!match.Success)
             return null;
 
@@ -1001,7 +778,7 @@ public static class AppUpdateService
                 value = 0;
                 return true;
             }
-            return int.TryParse(m.Groups[group].Value, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+            return int.TryParse(m.Groups[group].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out value);
         }
     }
 
@@ -1018,7 +795,6 @@ public static class AppUpdateService
         var installed = ParseVersion(current);
         if (installed is null)
         {
-            // Unknown installed version: keep the previous behaviour instead of nagging forever.
             return !string.Equals(candidate?.Trim().TrimStart('v', 'V'), current?.Trim(),
                 StringComparison.OrdinalIgnoreCase);
         }

@@ -87,7 +87,7 @@ public sealed record RoutingApplyResult(
     bool SystemResolverAdded);
 
 /// <summary>Global library of domain sets (gob &amp; text), prefix sets, and GeoIP MMDB, shared by every profile.</summary>
-public static class RuleSetService
+public static partial class RuleSetService
 {
     /// <summary>Upper bound for a downloaded rule set or GeoIP database.</summary>
     private const long MaxRuleSetBytes = 64L * 1024 * 1024;
@@ -95,9 +95,11 @@ public static class RuleSetService
     private static readonly byte[] GobMarker = "BuilderGob"u8.ToArray();
     private static readonly byte[] MaxMindMarker = [0xAB, 0xCD, 0xEF, (byte)'M', (byte)'a', (byte)'x', (byte)'M', (byte)'i', (byte)'n', (byte)'d', (byte)'.', (byte)'c', (byte)'o', (byte)'m'];
 
-    private static readonly object Gate = new();
-    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
-    private static List<RuleSetInfo> _sets = new();
+    [GeneratedRegex(@"[^A-Za-z0-9._\-!@]+", RegexOptions.CultureInvariant)]
+    private static partial Regex InvalidRuleNameCharsRegex();
+
+    private static readonly Lock Gate = new();
+    private static List<RuleSetInfo> _sets = [];
     private static GeoIpInfo _geoIp = new();
     private static string? _loadedRoot;
     private static string _loadError = "";
@@ -376,13 +378,39 @@ public static class RuleSetService
             return _sets.ToArray();
     }
 
-    public static IReadOnlyList<RuleSetInfo> ForKind(string kind) =>
-        All().Where(s => s.Kind == kind).OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+    public static IReadOnlyList<RuleSetInfo> ForKind(string kind)
+    {
+        EnsureLoaded();
+        List<RuleSetInfo> result;
+        lock (Gate)
+        {
+            result = new List<RuleSetInfo>(_sets.Count);
+            foreach (var s in _sets)
+            {
+                if (s.Kind == kind)
+                    result.Add(s);
+            }
+        }
+        result.Sort(static (a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Name, b.Name));
+        return result;
+    }
 
-    public static RuleSetInfo? Find(string kind, string name) =>
-        All().FirstOrDefault(s =>
-            string.Equals(s.Kind, kind, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+    public static RuleSetInfo? Find(string kind, string name)
+    {
+        EnsureLoaded();
+        lock (Gate)
+        {
+            foreach (var s in _sets)
+            {
+                if (string.Equals(s.Kind, kind, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return s;
+                }
+            }
+            return null;
+        }
+    }
 
     public static GeoIpInfo GetGeoIp()
     {
@@ -454,8 +482,8 @@ public static class RuleSetService
         error = "";
         try
         {
-            var text = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<LibraryFile>(text) ?? new LibraryFile();
+            var bytes = File.ReadAllBytes(path);
+            return JsonSerializer.Deserialize(bytes, AppJsonContext.Indented.LibraryFile) ?? new LibraryFile();
         }
         catch (Exception ex)
         {
@@ -465,24 +493,24 @@ public static class RuleSetService
         }
     }
 
-    private sealed class LibraryFile
+    internal sealed class LibraryFile
     {
-        public List<RuleSetInfo> Sets { get; set; } = new();
+        public List<RuleSetInfo> Sets { get; set; } = [];
         public GeoIpInfo? GeoIp { get; set; }
     }
 
     public static void Save()
     {
         EnsureLoaded();
-        string json;
+        byte[] jsonBytes;
         lock (Gate)
         {
             if (_loadError.Length > 0)
                 return;
-            json = JsonSerializer.Serialize(new LibraryFile { Sets = _sets, GeoIp = _geoIp }, WriteOptions);
+            jsonBytes = JsonSerializer.SerializeToUtf8Bytes(new LibraryFile { Sets = _sets, GeoIp = _geoIp }, AppJsonContext.Indented.LibraryFile);
         }
         AppPaths.EnsureCreated();
-        AtomicFile.WriteAllText(AppPaths.RuleLibraryFile, json);
+        AtomicFile.WriteAllBytes(AppPaths.RuleLibraryFile, jsonBytes);
         AppPaths.RestrictFile(AppPaths.RuleLibraryFile);
         Changed?.Invoke(null, EventArgs.Empty);
     }
@@ -523,26 +551,27 @@ public static class RuleSetService
             if (Find(kind, candidate) is null)
                 return candidate;
         }
-        return name + "-" + Guid.NewGuid().ToString("N")[..4];
+        return $"{name}-{Guid.NewGuid().ToString("N").AsSpan().Slice(0, 4)}";
     }
 
     public static string InferNameFromFileName(string fileName, string fallback = "rules")
     {
         var raw = Path.GetFileName(fileName ?? "").Trim();
-        if (raw.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
-            raw = raw[..^4];
-        else if (raw.EndsWith(".gob", StringComparison.OrdinalIgnoreCase))
-            raw = raw[..^4];
+        if (raw.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
+            raw.EndsWith(".gob", StringComparison.OrdinalIgnoreCase))
+        {
+            raw = raw.Substring(0, raw.Length - 4);
+        }
         if (raw.StartsWith("ss-go-gob-", StringComparison.OrdinalIgnoreCase))
-            raw = raw["ss-go-gob-".Length..];
+            raw = raw.Substring("ss-go-gob-".Length);
         else if (raw.StartsWith("ss-go-", StringComparison.OrdinalIgnoreCase))
-            raw = raw["ss-go-".Length..];
+            raw = raw.Substring("ss-go-".Length);
         return CleanRuleName(raw, fallback);
     }
 
     private static string CleanRuleName(string raw, string fallback)
     {
-        var name = Regex.Replace((raw ?? "").Trim(), @"[^A-Za-z0-9._\-!@]+", "-").Trim('-', '.');
+        var name = InvalidRuleNameCharsRegex().Replace((raw ?? "").Trim(), "-").Trim('-', '.');
         return AppPaths.SanitizeFileName(name.Length == 0 ? fallback : name);
     }
 
@@ -556,90 +585,104 @@ public static class RuleSetService
     }
 
     public static async Task<(bool Ok, string Message)> DownloadAsync(
-        RuleSetInfo info, IProgress<string>? progress = null, CancellationToken ct = default)
+        RuleSetInfo info, IProgress<string>? progress = null, CancellationToken ct = default, bool deferSave = false)
     {
         EnsureLoaded();
-        if (string.IsNullOrWhiteSpace(info.SourceUrl))
-            return (false, "No source URL.");
-        if (!SafeHttp.TryParseHttps(info.SourceUrl, out _, out _))
+        string sourceUrl, kind, name, format, currentPath;
+        bool isGobConfigured;
+        lock (Gate)
         {
-            info.LastError = Loc.T("rules.httpsOnly");
-            Save();
-            return (false, info.LastError);
+            sourceUrl = info.SourceUrl;
+            kind = info.Kind;
+            name = info.Name;
+            format = info.Format;
+            currentPath = info.Path;
+            isGobConfigured = info.IsGob;
+        }
+        if (string.IsNullOrWhiteSpace(sourceUrl))
+            return (false, "No source URL.");
+        if (!SafeHttp.TryParseHttps(sourceUrl, out _, out _))
+        {
+            var err = Loc.T("rules.httpsOnly");
+            lock (Gate) info.LastError = err;
+            if (!deferSave) Save();
+            return (false, err);
         }
         try
         {
-            var bytes = await DownloadBytesWithMirrorsAsync(info.SourceUrl, progress, ct);
+            var bytes = await DownloadBytesWithMirrorsAsync(sourceUrl, progress, ct);
 
             if (LooksLikeHtml(bytes))
             {
-                info.LastError = "The URL returned an HTML page, not a rule list.";
-                Save();
-                return (false, info.LastError);
+                const string err = "The URL returned an HTML page, not a rule list.";
+                lock (Gate) info.LastError = err;
+                if (!deferSave) Save();
+                return (false, err);
             }
 
-            var isGob = info.Kind == "domain" &&
-                        (info.IsGob || (string.Equals(info.Format, "auto", StringComparison.OrdinalIgnoreCase) && LooksLikeGob(bytes)));
+            var isGob = kind == "domain" &&
+                        (isGobConfigured || (string.Equals(format, "auto", StringComparison.OrdinalIgnoreCase) && LooksLikeGob(bytes)));
 
             if (isGob)
             {
                 if (!LooksLikeGob(bytes))
                 {
-                    info.LastError = Loc.T("rules.invalidGob");
-                    Save();
-                    return (false, info.LastError);
+                    var err = Loc.T("rules.invalidGob");
+                    lock (Gate) info.LastError = err;
+                    if (!deferSave) Save();
+                    return (false, err);
                 }
 
-                var oldPath = info.Path;
-                info.Format = "gob";
-                info.Path = PathFor(info.Kind, info.Name, "gob");
+                var targetPath = PathFor(kind, name, "gob");
                 Directory.CreateDirectory(AppPaths.DomainRulesDir);
-                AtomicFile.WriteAllBytes(info.Path, bytes);
-                AppPaths.RestrictFile(info.Path);
-                if (!string.IsNullOrWhiteSpace(oldPath) &&
-                    !string.Equals(oldPath, info.Path, StringComparison.OrdinalIgnoreCase))
+                AtomicFile.WriteAllBytes(targetPath, bytes);
+                AppPaths.RestrictFile(targetPath);
+                if (!string.IsNullOrWhiteSpace(currentPath) &&
+                    !string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    AtomicFile.Delete(oldPath);
+                    AtomicFile.Delete(currentPath);
                 }
 
                 lock (Gate)
                 {
+                    info.Format = "gob";
+                    info.Path = targetPath;
                     info.Count = 0;
                     info.SizeBytes = bytes.Length;
                     info.LastUpdated = DateTime.Now;
                     info.LastError = "";
                     UpsertLocked(info);
                 }
-                Save();
+                if (!deferSave) Save();
                 return (true, $"gob · {AtomicFile.FormatByteLimit(bytes.Length)}");
             }
 
             var text = Encoding.UTF8.GetString(bytes);
-            var normalized = info.Kind == "domain"
-                ? NormalizeDomain(text, info.Format, info.Name, PrivacyText.SourceLabel(info.SourceUrl))
-                : NormalizePrefix(text, info.Name, PrivacyText.SourceLabel(info.SourceUrl));
+            var normalized = kind == "domain"
+                ? NormalizeDomain(text, format, name, PrivacyText.SourceLabel(sourceUrl))
+                : NormalizePrefix(text, name, PrivacyText.SourceLabel(sourceUrl));
 
-            var prevPath = info.Path;
-            var targetPath = PathFor(info.Kind, info.Name, info.Format);
-            info.Path = targetPath;
-            Directory.CreateDirectory(info.Kind == "domain" ? AppPaths.DomainRulesDir : AppPaths.PrefixRulesDir);
-            AtomicFile.WriteAllText(info.Path, normalized.Text);
-            AppPaths.RestrictFile(info.Path);
-            if (!string.IsNullOrWhiteSpace(prevPath) &&
-                !string.Equals(prevPath, info.Path, StringComparison.OrdinalIgnoreCase))
+            var textTargetPath = PathFor(kind, name, format);
+            Directory.CreateDirectory(kind == "domain" ? AppPaths.DomainRulesDir : AppPaths.PrefixRulesDir);
+            AtomicFile.WriteAllText(textTargetPath, normalized.Text);
+            AppPaths.RestrictFile(textTargetPath);
+            if (!string.IsNullOrWhiteSpace(currentPath) &&
+                !string.Equals(currentPath, textTargetPath, StringComparison.OrdinalIgnoreCase))
             {
-                AtomicFile.Delete(prevPath);
+                AtomicFile.Delete(currentPath);
             }
 
+            var sizeBytes = Encoding.UTF8.GetByteCount(normalized.Text);
             lock (Gate)
             {
+                info.Path = textTargetPath;
                 info.Count = normalized.Count;
-                info.SizeBytes = Encoding.UTF8.GetByteCount(normalized.Text);
+                info.SizeBytes = sizeBytes;
                 info.LastUpdated = DateTime.Now;
                 info.LastError = "";
                 UpsertLocked(info);
             }
-            Save();
+            if (!deferSave) Save();
             return (true, Loc.F("rules.entriesCount", normalized.Count));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -648,9 +691,9 @@ public static class RuleSetService
         }
         catch (Exception ex)
         {
-            var scrubbed = PrivacyText.Scrub(info.SourceUrl, ex.Message);
-            info.LastError = scrubbed;
-            Save();
+            var scrubbed = PrivacyText.Scrub(sourceUrl, ex.Message);
+            lock (Gate) info.LastError = scrubbed;
+            if (!deferSave) Save();
             return (false, scrubbed);
         }
     }
@@ -729,7 +772,7 @@ public static class RuleSetService
     }
 
     public static async Task<(bool Ok, string Message)> DownloadGeoIpAsync(
-        string? variant = null, string? customUrl = null, IProgress<string>? progress = null, CancellationToken ct = default)
+        string? variant = null, string? customUrl = null, IProgress<string>? progress = null, CancellationToken ct = default, bool deferSave = false)
     {
         EnsureLoaded();
         var preset = GeoIpPresets.FirstOrDefault(p => string.Equals(p.Id, variant, StringComparison.OrdinalIgnoreCase))
@@ -737,9 +780,10 @@ public static class RuleSetService
         var url = !string.IsNullOrWhiteSpace(customUrl) ? customUrl.Trim() : preset.Url;
         if (!SafeHttp.TryParseHttps(url, out _, out _))
         {
-            lock (Gate) _geoIp.LastError = Loc.T("rules.httpsOnly");
-            Save();
-            return (false, Loc.T("rules.httpsOnly"));
+            var err = Loc.T("rules.httpsOnly");
+            lock (Gate) _geoIp.LastError = err;
+            if (!deferSave) Save();
+            return (false, err);
         }
 
         try
@@ -750,7 +794,7 @@ public static class RuleSetService
             {
                 var err = Loc.T("rules.invalidMmdb");
                 lock (Gate) _geoIp.LastError = err;
-                Save();
+                if (!deferSave) Save();
                 return (false, err);
             }
 
@@ -766,7 +810,7 @@ public static class RuleSetService
                 _geoIp.LastUpdated = DateTime.Now;
                 _geoIp.LastError = "";
             }
-            Save();
+            if (!deferSave) Save();
             return (true, AtomicFile.FormatByteLimit(bytes.Length));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -777,7 +821,7 @@ public static class RuleSetService
         {
             var scrubbed = PrivacyText.Scrub(url, ex.Message);
             lock (Gate) _geoIp.LastError = scrubbed;
-            Save();
+            if (!deferSave) Save();
             return (false, scrubbed);
         }
     }
@@ -919,140 +963,178 @@ public static class RuleSetService
         var directClientAdded = false;
         var systemResolverAdded = false;
 
-        var geo = GetGeoIp();
-        if (geo.Exists)
+        using (CfgObject.SuppressAnyChanged())
         {
-            cfg.Router.GeoLite2CountryDbPath = geo.Path;
-            geoIpSet = true;
-        }
-        var hasGeoIp = !string.IsNullOrWhiteSpace(cfg.Router.GeoLite2CountryDbPath);
-
-        string[] recommendedDomains = ["category-ads-all", "private", "cn", "geolocation-!cn@cn"];
-        var declaredDomains = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var name in recommendedDomains)
-        {
-            var info = Find("domain", name);
-            if (info is null || !File.Exists(info.Path))
-                continue;
-            var existing = cfg.Router.DomainSets.FirstOrDefault(s => s.Name == name);
-            if (existing is null)
+            var geo = GetGeoIp();
+            if (geo.Exists)
             {
-                cfg.Router.DomainSets.Add(new DomainSetConfig
+                cfg.Router.GeoLite2CountryDbPath = geo.Path;
+                geoIpSet = true;
+            }
+            var hasGeoIp = !string.IsNullOrWhiteSpace(cfg.Router.GeoLite2CountryDbPath);
+
+            var existingDomains = new Dictionary<string, DomainSetConfig>(cfg.Router.DomainSets.Count, StringComparer.Ordinal);
+            foreach (var ds in cfg.Router.DomainSets)
+                existingDomains.TryAdd(ds.Name, ds);
+
+            ReadOnlySpan<string> recommendedDomains = ["category-ads-all", "private", "cn", "geolocation-!cn@cn"];
+            var declaredDomains = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var name in recommendedDomains)
+            {
+                var info = Find("domain", name);
+                if (info is null || !File.Exists(info.Path))
+                    continue;
+                if (!existingDomains.TryGetValue(name, out var existing))
                 {
-                    Name = info.Name,
-                    Type = info.DomainSetType,
-                    Path = info.Path,
-                });
-                domainSetsApplied++;
-            }
-            else if (existing.Path != info.Path || existing.Type != info.DomainSetType)
-            {
-                existing.Path = info.Path;
-                existing.Type = info.DomainSetType;
-                domainSetsApplied++;
-            }
-            declaredDomains.Add(info.Name);
-        }
-
-        var declaredPrivatePrefix = false;
-        var privatePrefix = Find("prefix", "private");
-        if (privatePrefix is not null && File.Exists(privatePrefix.Path))
-        {
-            var existing = cfg.Router.PrefixSets.FirstOrDefault(s => s.Name == privatePrefix.Name);
-            if (existing is null)
-            {
-                cfg.Router.PrefixSets.Add(new PrefixSetConfig
+                    var created = new DomainSetConfig
+                    {
+                        Name = info.Name,
+                        Type = info.DomainSetType,
+                        Path = info.Path,
+                    };
+                    cfg.Router.DomainSets.Add(created);
+                    existingDomains[info.Name] = created;
+                    domainSetsApplied++;
+                }
+                else if (existing.Path != info.Path || existing.Type != info.DomainSetType)
                 {
-                    Name = privatePrefix.Name,
-                    Path = privatePrefix.Path,
-                });
-                prefixSetsApplied++;
+                    existing.Path = info.Path;
+                    existing.Type = info.DomainSetType;
+                    domainSetsApplied++;
+                }
+                declaredDomains.Add(info.Name);
             }
-            else if (existing.Path != privatePrefix.Path)
+
+            var declaredPrivatePrefix = false;
+            var privatePrefix = Find("prefix", "private");
+            if (privatePrefix is not null && File.Exists(privatePrefix.Path))
             {
-                existing.Path = privatePrefix.Path;
-                prefixSetsApplied++;
+                PrefixSetConfig? existing = null;
+                foreach (var ps in cfg.Router.PrefixSets)
+                {
+                    if (ps.Name == privatePrefix.Name)
+                    {
+                        existing = ps;
+                        break;
+                    }
+                }
+                if (existing is null)
+                {
+                    cfg.Router.PrefixSets.Add(new PrefixSetConfig
+                    {
+                        Name = privatePrefix.Name,
+                        Path = privatePrefix.Path,
+                    });
+                    prefixSetsApplied++;
+                }
+                else if (existing.Path != privatePrefix.Path)
+                {
+                    existing.Path = privatePrefix.Path;
+                    prefixSetsApplied++;
+                }
+                declaredPrivatePrefix = true;
             }
-            declaredPrivatePrefix = true;
-        }
 
-        // Ensure a direct client exists so direct routes validate cleanly.
-        var directClient = cfg.Clients.FirstOrDefault(c => string.Equals(c.Protocol, "direct", StringComparison.OrdinalIgnoreCase))
-                           ?? cfg.Clients.FirstOrDefault(c => string.Equals(c.Name, "direct", StringComparison.Ordinal));
-        if (directClient is null)
-        {
-            directClient = new ClientConfig
+            // Ensure a direct client exists so direct routes validate cleanly.
+            ClientConfig? directClient = null;
+            ClientConfig? namedDirectClient = null;
+            foreach (var c in cfg.Clients)
             {
-                Name = "direct",
-                Protocol = "direct",
-                EnableTcp = true,
-                DialerTfo = true,
-                EnableUdp = true,
-                Mtu = 1492,
-            };
-            cfg.Clients.Add(directClient);
-            directClientAdded = true;
-        }
-        var directClientName = directClient.Name;
-
-        // Ensure a system DNS resolver exists for geolocation-!cn@cn local IP verification.
-        var systemResolver = cfg.Dns.FirstOrDefault(d => string.Equals(d.Type, "system", StringComparison.OrdinalIgnoreCase));
-        if (systemResolver is null)
-        {
-            systemResolver = new ResolverConfig { Name = "system", Type = "system" };
-            cfg.Dns.Add(systemResolver);
-            systemResolverAdded = true;
-        }
-        var remoteResolver = cfg.Dns.FirstOrDefault(d => !string.Equals(d.Type, "system", StringComparison.OrdinalIgnoreCase));
-
-        // 1) ads -> reject
-        if (declaredDomains.Contains("category-ads-all") &&
-            !cfg.Router.Routes.Any(r => string.Equals(r.Name, "ads", StringComparison.Ordinal)))
-        {
-            var adsRoute = new RouteConfig { Name = "ads", Client = "reject" };
-            adsRoute.ToDomainSets.Add("category-ads-all");
-            cfg.Router.Routes.Insert(0, adsRoute);
-            routesAdded++;
-        }
-
-        // 2) direct -> private + cn + private IP + CN GeoIP
-        if (!cfg.Router.Routes.Any(r => string.Equals(r.Name, "direct", StringComparison.Ordinal)) &&
-            (declaredDomains.Contains("private") || declaredDomains.Contains("cn") || declaredPrivatePrefix || hasGeoIp))
-        {
-            var directRoute = new RouteConfig
+                if (string.Equals(c.Protocol, "direct", StringComparison.OrdinalIgnoreCase))
+                {
+                    directClient = c;
+                    break;
+                }
+                if (namedDirectClient is null && string.Equals(c.Name, "direct", StringComparison.Ordinal))
+                    namedDirectClient = c;
+            }
+            directClient ??= namedDirectClient;
+            if (directClient is null)
             {
-                Name = "direct",
-                Client = directClientName,
-                Resolver = remoteResolver?.Name ?? "",
-            };
-            if (declaredDomains.Contains("private"))
-                directRoute.ToDomainSets.Add("private");
-            if (declaredDomains.Contains("cn"))
-                directRoute.ToDomainSets.Add("cn");
-            if (declaredPrivatePrefix)
-                directRoute.ToPrefixSets.Add("private");
-            if (hasGeoIp)
-                directRoute.ToGeoIpCountries.Add("CN");
+                directClient = new ClientConfig
+                {
+                    Name = "direct",
+                    Protocol = "direct",
+                    EnableTcp = true,
+                    DialerTfo = true,
+                    EnableUdp = true,
+                    Mtu = 1492,
+                };
+                cfg.Clients.Add(directClient);
+                directClientAdded = true;
+            }
+            var directClientName = directClient.Name;
 
-            var insertAt = cfg.Router.Routes.Any(r => string.Equals(r.Name, "ads", StringComparison.Ordinal)) ? 1 : 0;
-            cfg.Router.Routes.Insert(Math.Min(insertAt, cfg.Router.Routes.Count), directRoute);
-            routesAdded++;
-        }
-
-        // 3) cn-verify-ip -> geolocation-!cn@cn resolved via system DNS, direct if resolved IP is in CN
-        if (declaredDomains.Contains("geolocation-!cn@cn") && hasGeoIp &&
-            !cfg.Router.Routes.Any(r => string.Equals(r.Name, "cn-verify-ip", StringComparison.Ordinal)))
-        {
-            var verifyRoute = new RouteConfig
+            // Ensure a system DNS resolver exists for geolocation-!cn@cn local IP verification.
+            ResolverConfig? systemResolver = null;
+            ResolverConfig? remoteResolver = null;
+            foreach (var d in cfg.Dns)
             {
-                Name = "cn-verify-ip",
-                Client = directClientName,
-                Resolver = systemResolver.Name,
-            };
-            verifyRoute.ToDomainSets.Add("geolocation-!cn@cn");
-            verifyRoute.ToMatchedDomainExpectedGeoIpCountries.Add("CN");
-            cfg.Router.Routes.Add(verifyRoute);
-            routesAdded++;
+                if (string.Equals(d.Type, "system", StringComparison.OrdinalIgnoreCase))
+                    systemResolver ??= d;
+                else
+                    remoteResolver ??= d;
+            }
+            if (systemResolver is null)
+            {
+                systemResolver = new ResolverConfig { Name = "system", Type = "system" };
+                cfg.Dns.Add(systemResolver);
+                systemResolverAdded = true;
+            }
+
+            var routeNames = new HashSet<string>(cfg.Router.Routes.Count, StringComparer.Ordinal);
+            foreach (var r in cfg.Router.Routes)
+                routeNames.Add(r.Name);
+
+            // 1) ads -> reject
+            if (declaredDomains.Contains("category-ads-all") && !routeNames.Contains("ads"))
+            {
+                var adsRoute = new RouteConfig { Name = "ads", Client = "reject" };
+                adsRoute.ToDomainSets.Add("category-ads-all");
+                cfg.Router.Routes.Insert(0, adsRoute);
+                routeNames.Add("ads");
+                routesAdded++;
+            }
+
+            // 2) direct -> private + cn + private IP + CN GeoIP
+            if (!routeNames.Contains("direct") &&
+                (declaredDomains.Contains("private") || declaredDomains.Contains("cn") || declaredPrivatePrefix || hasGeoIp))
+            {
+                var directRoute = new RouteConfig
+                {
+                    Name = "direct",
+                    Client = directClientName,
+                    Resolver = remoteResolver?.Name ?? "",
+                };
+                if (declaredDomains.Contains("private"))
+                    directRoute.ToDomainSets.Add("private");
+                if (declaredDomains.Contains("cn"))
+                    directRoute.ToDomainSets.Add("cn");
+                if (declaredPrivatePrefix)
+                    directRoute.ToPrefixSets.Add("private");
+                if (hasGeoIp)
+                    directRoute.ToGeoIpCountries.Add("CN");
+
+                var insertAt = routeNames.Contains("ads") ? 1 : 0;
+                cfg.Router.Routes.Insert(Math.Min(insertAt, cfg.Router.Routes.Count), directRoute);
+                routeNames.Add("direct");
+                routesAdded++;
+            }
+
+            // 3) cn-verify-ip -> geolocation-!cn@cn resolved via system DNS, direct if resolved IP is in CN
+            if (declaredDomains.Contains("geolocation-!cn@cn") && hasGeoIp && !routeNames.Contains("cn-verify-ip"))
+            {
+                var verifyRoute = new RouteConfig
+                {
+                    Name = "cn-verify-ip",
+                    Client = directClientName,
+                    Resolver = systemResolver.Name,
+                };
+                verifyRoute.ToDomainSets.Add("geolocation-!cn@cn");
+                verifyRoute.ToMatchedDomainExpectedGeoIpCountries.Add("CN");
+                cfg.Router.Routes.Add(verifyRoute);
+                routesAdded++;
+            }
         }
 
         if (domainSetsApplied > 0 || prefixSetsApplied > 0 || routesAdded > 0 || geoIpSet || directClientAdded || systemResolverAdded)
@@ -1172,10 +1254,22 @@ public static class RuleSetService
             i++;
         if (i >= slice.Length || slice[i] != (byte)'<')
             return false;
-        var headLen = Math.Min(slice.Length - i, 32);
-        var head = Encoding.ASCII.GetString(slice.Slice(i, headLen));
-        return head.StartsWith("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) ||
-               head.StartsWith("<html", StringComparison.OrdinalIgnoreCase);
+        var rest = slice.Slice(i);
+        return StartsWithAsciiIgnoreCase(rest, "<!DOCTYPE"u8) || StartsWithAsciiIgnoreCase(rest, "<html"u8);
+    }
+
+    private static bool StartsWithAsciiIgnoreCase(ReadOnlySpan<byte> data, ReadOnlySpan<byte> prefix)
+    {
+        if (data.Length < prefix.Length)
+            return false;
+        for (var i = 0; i < prefix.Length; i++)
+        {
+            var a = data[i];
+            var b = prefix[i];
+            if (a != b && (a | 0x20) != (b | 0x20))
+                return false;
+        }
+        return true;
     }
 
     // -----------------------------------------------------------------------
@@ -1184,23 +1278,22 @@ public static class RuleSetService
 
     public static (string Text, int Count) NormalizeDomain(string raw, string format, string name, string source)
     {
-        var lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        var detected = DetectDomainFormat(lines, format);
-        var sb = new StringBuilder();
-        var capacityHint = lines.FirstOrDefault(l =>
-            l.TrimStart('\uFEFF').TrimStart().StartsWith("# shadowsocks-go domain set capacity hint ", StringComparison.Ordinal));
-        if (capacityHint is not null)
-            sb.AppendLine(capacityHint.TrimStart('\uFEFF').Trim());
-        sb.AppendLine("# " + name);
-        if (source.Length > 0) sb.AppendLine("# source: " + source);
-        sb.AppendLine("# updated: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-        sb.AppendLine("# format: " + detected + " (normalized to shadowsocks-go text)");
+        var rawSpan = raw.AsSpan();
+        var detected = ScanDomainHeader(rawSpan, format, out var capacityHint);
+        var sb = new StringBuilder(Math.Min(raw.Length + 256, 4 * 1024 * 1024));
+        if (!capacityHint.IsEmpty)
+            sb.Append(capacityHint).AppendLine();
+        sb.Append("# ").AppendLine(name);
+        if (source.Length > 0) sb.Append("# source: ").AppendLine(source);
+        sb.Append("# updated: ").AppendLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+        sb.Append("# format: ").Append(detected).AppendLine(" (normalized to shadowsocks-go text)");
 
         var count = 0;
-        foreach (var rawLine in lines)
+        foreach (var rawLine in rawSpan.EnumerateLines())
         {
             var line = rawLine.TrimStart('\uFEFF').Trim();
-            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith('!')) continue;
+            if (line.IsEmpty || line[0] is '#' or '!')
+                continue;
 
             // Strip inline comments and v2ray @attribute suffixes (e.g. "domain:example.com @cn # note").
             // Preserve regexp patterns untouched except trailing comments preceded by whitespace.
@@ -1209,63 +1302,64 @@ public static class RuleSetService
             {
                 var hash = line.IndexOf('#');
                 if (hash >= 0)
-                    line = line[..hash].Trim();
-                var space = line.IndexOfAny([' ', '\t']);
+                    line = line.Slice(0, hash).Trim();
+                var space = line.IndexOfAny(' ', '\t');
                 if (space >= 0)
-                    line = line[..space].Trim();
-                if (line.Length == 0) continue;
+                    line = line.Slice(0, space).Trim();
+                if (line.IsEmpty)
+                    continue;
             }
 
             string? kindPrefix = null;
-            string? value = null;
+            ReadOnlySpan<char> value = default;
             if (line.StartsWith("domain:", StringComparison.Ordinal))
             {
                 kindPrefix = detected == "v2ray" ? "suffix" : "domain";
-                value = line[7..];
+                value = line.Slice(7);
             }
             else if (line.StartsWith("suffix:", StringComparison.Ordinal))
             {
                 kindPrefix = "suffix";
-                value = line[7..];
+                value = line.Slice(7);
             }
             else if (line.StartsWith("full:", StringComparison.Ordinal))
             {
                 if (detected == "v2ray")
                 {
                     kindPrefix = "domain";
-                    value = line[5..];
+                    value = line.Slice(5);
                 }
             }
             else if (line.StartsWith("keyword:", StringComparison.Ordinal))
             {
                 kindPrefix = "keyword";
-                value = line[8..];
+                value = line.Slice(8);
             }
             else if (line.StartsWith("regexp:", StringComparison.Ordinal))
             {
                 kindPrefix = "regexp";
-                value = line[7..];
+                value = line.Slice(7);
             }
             else if (line.StartsWith("regex:", StringComparison.Ordinal))
             {
                 kindPrefix = "regexp";
-                value = line[6..];
+                value = line.Slice(6);
             }
             else if (line.StartsWith("||", StringComparison.Ordinal))
             {
-                var rest = line[2..];
-                var sep = rest.IndexOfAny(['^', '/', '$', '|', ':']);
-                var host = (sep >= 0 ? rest[..sep] : rest).Trim().TrimStart('.');
-                if (host.Length > 0 && IsPlainDomainHost(host))
+                var rest = line.Slice(2);
+                var sep = rest.IndexOfAny("^/$|:");
+                var host = (sep >= 0 ? rest.Slice(0, sep) : rest).Trim().TrimStart('.');
+                if (IsPlainDomainHost(host))
                 {
                     kindPrefix = "suffix";
                     value = host;
                 }
             }
-            else if (line.StartsWith('.'))
+            else if (line[0] == '.')
             {
                 var host = line.TrimStart('.');
-                if (host.Length > 0 && IsPlainDomainHost(host))
+                if (IsPlainDomainHost(host))
                 {
                     kindPrefix = "suffix";
                     value = host;
@@ -1273,8 +1367,8 @@ public static class RuleSetService
             }
             else if (line.StartsWith("*.", StringComparison.Ordinal))
             {
-                var host = line[2..].TrimStart('.');
-                if (host.Length > 0 && IsPlainDomainHost(host))
+                var host = line.Slice(2).TrimStart('.');
+                if (IsPlainDomainHost(host))
                 {
                     kindPrefix = "suffix";
                     value = host;
@@ -1286,96 +1380,113 @@ public static class RuleSetService
                 value = line;
             }
 
-            if (kindPrefix is null || value is null) continue;
+            if (kindPrefix is null)
+                continue;
             value = value.Trim();
-            if (value.Length == 0) continue;
-            sb.Append(kindPrefix).Append(':').AppendLine(value);
+            if (value.IsEmpty)
+                continue;
+            sb.Append(kindPrefix).Append(':').Append(value).AppendLine();
             count++;
         }
 
         return (sb.ToString(), count);
     }
 
-    private static bool IsPlainDomainHost(string text)
+    private static bool IsPlainDomainHost(ReadOnlySpan<char> text)
     {
+        if (text.IsEmpty)
+            return false;
         foreach (var c in text)
         {
             if (!(char.IsLetterOrDigit(c) || c is '.' or '-' or '_'))
                 return false;
         }
-        return text.Length > 0;
+        return true;
     }
 
-    private static string DetectDomainFormat(string[] lines, string format)
+    private static string ScanDomainHeader(ReadOnlySpan<char> raw, string format, out ReadOnlySpan<char> capacityHint)
     {
-        if (format is "v2ray" or "ssgo") return format;
+        var needDetect = format is not ("v2ray" or "ssgo");
         var hasFull = false;
         var hasSuffix = false;
         var hasDomain = false;
         var hasSsgoHeader = false;
-        foreach (var l in lines)
+        capacityHint = default;
+
+        foreach (var line in raw.EnumerateLines())
         {
-            var t = l.TrimStart('\uFEFF').Trim();
+            var t = line.TrimStart('\uFEFF').Trim();
+            if (capacityHint.IsEmpty && t.StartsWith("# shadowsocks-go domain set capacity hint ", StringComparison.Ordinal))
+            {
+                capacityHint = t;
+                if (!needDetect)
+                    break;
+            }
+            if (!needDetect)
+                continue;
             if (t.StartsWith("# shadowsocks-go domain set", StringComparison.Ordinal)) hasSsgoHeader = true;
             else if (t.StartsWith("full:", StringComparison.Ordinal) || t.StartsWith("regex:", StringComparison.Ordinal)) hasFull = true;
             else if (t.StartsWith("suffix:", StringComparison.Ordinal)) hasSuffix = true;
             else if (t.StartsWith("domain:", StringComparison.Ordinal)) hasDomain = true;
         }
-        if (hasSsgoHeader) return "ssgo";
-        if (hasSuffix && !hasFull) return "ssgo";
-        if (hasFull) return "v2ray";
-        if (hasDomain) return "ssgo"; // ambiguous: keep ss-go exact-match semantics when no other hint exists
-        return "v2ray";
+
+        return !needDetect ? format
+            : hasSsgoHeader ? "ssgo"
+            : hasSuffix && !hasFull ? "ssgo"
+            : hasFull ? "v2ray"
+            : hasDomain ? "ssgo"
+            : "v2ray";
     }
 
     public static (string Text, int Count) NormalizePrefix(string raw, string name, string source)
     {
-        var lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        var sb = new StringBuilder();
-        sb.AppendLine("# " + name);
-        if (source.Length > 0) sb.AppendLine("# source: " + source);
-        sb.AppendLine("# updated: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+        var sb = new StringBuilder(Math.Min(raw.Length + 256, 2 * 1024 * 1024));
+        sb.Append("# ").AppendLine(name);
+        if (source.Length > 0) sb.Append("# source: ").AppendLine(source);
+        sb.Append("# updated: ").AppendLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
 
         var count = 0;
-        foreach (var rawLine in lines)
+        foreach (var rawLine in raw.AsSpan().EnumerateLines())
         {
             var line = rawLine.TrimStart('\uFEFF').Trim();
-            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith('!')) continue;
+            if (line.IsEmpty || line[0] is '#' or '!')
+                continue;
             var hash = line.IndexOf('#');
             if (hash >= 0)
-                line = line[..hash].Trim();
-            var space = line.IndexOfAny([' ', '\t']);
-            var token = space >= 0 ? line[..space] : line;
-            var prefix = NormalizePrefixText(token);
-            if (prefix is null) continue;
-            sb.AppendLine(prefix);
+                line = line.Slice(0, hash).Trim();
+            var space = line.IndexOfAny(' ', '\t');
+            var token = space >= 0 ? line.Slice(0, space) : line;
+            if (!TryAppendNormalizedPrefix(sb, token))
+                continue;
             count++;
         }
         return (sb.ToString(), count);
     }
 
-    private static string? NormalizePrefixText(string token)
+    private static bool TryAppendNormalizedPrefix(StringBuilder sb, ReadOnlySpan<char> token)
     {
-        if (string.IsNullOrEmpty(token))
-            return null;
+        if (token.IsEmpty)
+            return false;
 
         var slash = token.IndexOf('/');
         if (slash >= 0)
         {
             if (slash == 0 || slash != token.LastIndexOf('/'))
-                return null;
-            if (!ConfigValidator.TryParseStrictIp(token[..slash], out var parsed))
-                return null;
-            if (!int.TryParse(token[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var bits))
-                return null;
+                return false;
+            if (!ConfigValidator.TryParseStrictIp(token.Slice(0, slash), out var parsed))
+                return false;
+            if (!int.TryParse(token.Slice(slash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var bits))
+                return false;
             var max = parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
             if (bits < 0 || bits > max)
-                return null;
-            return $"{parsed}/{bits}";
+                return false;
+            sb.Append(parsed).Append('/').Append(bits).AppendLine();
+            return true;
         }
 
         if (!ConfigValidator.TryParseStrictIp(token, out var addr))
-            return null;
-        return $"{addr}/{(addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128)}";
+            return false;
+        sb.Append(addr).Append('/').Append(addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128).AppendLine();
+        return true;
     }
 }

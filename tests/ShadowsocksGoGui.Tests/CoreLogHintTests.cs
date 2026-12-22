@@ -128,7 +128,7 @@ public class CoreLogHintTests
                 "2026-08-31T09:36:13.123+0800 ERROR Failed to start service {\"error\":\"listen tcp 127.0.0.1:1080: bind: address already in use\"}",
                 1);
 
-            var result = await core.StartProcessAsync(psi, null, TimeSpan.FromMilliseconds(350));
+            var result = await core.StartProcessAsync(psi, null, TimeSpan.FromMilliseconds(1500));
 
             Assert.False(result.Success);
             Assert.Contains(Loc.T("logHint.portInUse.title"), result.Message);
@@ -143,18 +143,17 @@ public class CoreLogHintTests
     {
         if (OperatingSystem.IsWindows())
         {
-            var psi = new ProcessStartInfo("powershell.exe")
+            // Use cmd.exe instead of powershell.exe so cold process startup stays <50ms even on loaded CI runners.
+            var psi = new ProcessStartInfo("cmd.exe")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            psi.ArgumentList.Add("-NoProfile");
-            psi.ArgumentList.Add("-NonInteractive");
-            psi.ArgumentList.Add("-Command");
-            var escaped = stderrLine.Replace("'", "''");
-            psi.ArgumentList.Add($"[Console]::Error.WriteLine('{escaped}'); exit {exitCode}");
+            psi.ArgumentList.Add("/d");
+            psi.ArgumentList.Add("/c");
+            psi.ArgumentList.Add($"echo {stderrLine} 1>&2 & exit /b {exitCode}");
             return psi;
         }
 

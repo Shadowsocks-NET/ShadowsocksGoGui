@@ -270,4 +270,73 @@ public class ValidationAndStoreTests
             Assert.False(string.IsNullOrWhiteSpace(tr.En));
         }
     }
+
+    [Fact]
+    public void HostPort_ParsesLoopbackWildcardAndStrictEndpoints()
+    {
+        HostPort.Split(":8080", out var h1, out var p1);
+        Assert.True(HostPort.IsWildcardHost(h1));
+        Assert.Equal("8080", p1.ToString());
+
+        HostPort.Split("[::1]:1080", out var h2, out var p2);
+        Assert.Equal("[::1]", h2.ToString());
+        Assert.Equal("1080", p2.ToString());
+
+        Assert.True(HostPort.TryParseStrict("[2001:db8::1]:443", requireValidIpv6: true, out var v6Host, out var v6Port));
+        Assert.Equal("2001:db8::1", v6Host.ToString());
+        Assert.Equal(443, v6Port);
+
+        Assert.False(HostPort.TryParseStrict("[not-ipv6]:443", requireValidIpv6: true, out _, out _));
+        Assert.False(HostPort.TryParseStrict("bad host:443", requireValidIpv6: false, out _, out _));
+        Assert.False(HostPort.TryParseStrict("example.com:70000", requireValidIpv6: false, out _, out _));
+
+        Assert.True(HostPort.IsLoopbackListener("127.0.0.1:8081"));
+        Assert.True(HostPort.IsLoopbackListener("[::1]:8081"));
+        Assert.True(HostPort.IsLoopbackListener("localhost:8081"));
+        Assert.False(HostPort.IsLoopbackListener(":8081"));
+        Assert.False(HostPort.IsLoopbackListener("0.0.0.0:8081"));
+    }
+
+    [Fact]
+    public void PskUtil_DecodedLength_HandlesLongAndMalformedInputs()
+    {
+        Assert.Equal(0, PskUtil.DecodedLength(""));
+        Assert.Equal(0, PskUtil.DecodedLength(null));
+        Assert.Equal(-1, PskUtil.DecodedLength("abc"));
+        Assert.Equal(-1, PskUtil.DecodedLength("!!!!"));
+        Assert.Equal(16, PskUtil.DecodedLength(PskUtil.Generate(PskUtil.Aes128)));
+        Assert.Equal(32, PskUtil.DecodedLength(PskUtil.Generate(PskUtil.Aes256)));
+
+        // Exceeds stackalloc fast-path (>256 chars) and exercises ArrayPool path.
+        var bigBytes = new byte[300];
+        var bigBase64 = Convert.ToBase64String(bigBytes);
+        Assert.Equal(300, PskUtil.DecodedLength(bigBase64));
+    }
+
+    [Fact]
+    public void CfgMetadata_CoversEverySchemaFieldAndObjectContainment()
+    {
+        foreach (var (type, spec) in Schema.ByType)
+        {
+            var meta = CfgMetadata.TryGet(type);
+            Assert.NotNull(meta);
+            foreach (var group in spec.Groups)
+            {
+                foreach (var field in group.Fields)
+                {
+                    Assert.True(meta.FindField(field.Prop) is not null,
+                        $"Missing CfgMetadata descriptor for {type.Name}.{field.Prop}");
+                }
+            }
+        }
+
+        var cfg = new ConfigFile();
+        var route = new RouteConfig { Name = "r1", Client = "direct" };
+        route.ToPorts.Add(443);
+        cfg.Router.Routes.Add(route);
+        Assert.True(cfg.Contains(route));
+        Assert.True(cfg.Contains(route.ToPorts));
+        Assert.True(cfg.Contains(cfg.Router));
+        Assert.False(cfg.Contains(new RouteConfig()));
+    }
 }

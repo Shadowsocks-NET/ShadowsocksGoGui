@@ -1,14 +1,14 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
-using Avalonia.Input.Platform;
 using Avalonia.Media;
 using Avalonia.Threading;
 using ShadowsocksGoGui.Localization;
@@ -20,22 +20,31 @@ namespace ShadowsocksGoGui.Ui.Pages;
 public sealed class SubscriptionsPage : UserControl, IDisposable
 {
     private readonly StackPanel _listHost = new() { Spacing = 2 };
-    private readonly StackPanel _nodesHost = new() { Spacing = 4 };
+    private readonly TextBox _nodeFilterBox = new() { Width = 240, Classes = { "field" } };
+    private readonly ListBox _nodesList;
+    private readonly Control _emptyNodes;
+    private readonly Grid _nodesTableHeader;
     private readonly TextBlock _detailTitle = UiKit.Text("", null, size: 18);
     private readonly TextBlock _detailMeta = UiKit.Text("", "caption", wrap: true);
     private readonly StackPanel _detailMetaHost = new() { Spacing = 3 };
     private readonly TextBlock _status = UiKit.Text("", "caption", wrap: true);
     private readonly ComboBox _targetCombo = new() { MinWidth = 200, Classes = { "field" } };
+    private readonly Button _addSubButton;
+    private readonly Button _updateAllButton;
     private readonly Button _addButton;
     private readonly Button _addGroupButton;
+    private SubscriptionInfo? _currentSub;
     private string? _selectedId;
     private bool _busy;
     private bool _disposed;
 
     public SubscriptionsPage()
     {
+        _addSubButton = UiKit.Button("subs.add", () => _ = AddAsync(), "primary");
+        _updateAllButton = UiKit.Button("subs.updateAll", () => _ = UpdateAllAsync(), "ghost");
         _addButton = UiKit.Button("subs.addNodes", () => AddNodes(false), "primary");
         _addGroupButton = UiKit.Button("subs.addNodesGroup", () => AddNodes(true), "ghost");
+        _emptyNodes = UiKit.Empty("subs.noNodes");
 
         var listCard = new Border { Width = 350, Margin = new Thickness(0, 0, 14, 0), Padding = new Thickness(14) };
         listCard.Classes.Add("card");
@@ -50,8 +59,8 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             Margin = new Thickness(0, 0, 0, 8),
         };
         var leftActions = new WrapPanel();
-        leftActions.Children.Add(Pad(UiKit.Button("subs.add", () => _ = AddAsync(), "primary")));
-        leftActions.Children.Add(Pad(UiKit.Button("subs.updateAll", () => _ = UpdateAllAsync(), "ghost")));
+        leftActions.Children.Add(Pad(_addSubButton));
+        leftActions.Children.Add(Pad(_updateAllButton));
         Grid.SetRow(leftTitle, 0);
         Grid.SetRow(leftNote, 1);
         Grid.SetRow(listScroll, 2);
@@ -67,28 +76,91 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         detailHeader.Children.Add(_detailTitle);
         detailHeader.Children.Add(_detailMetaHost);
 
+        _nodeFilterBox.PlaceholderText = Loc.T("subs.filterPlaceholder");
+        _nodeFilterBox.TextChanged += (_, _) => ApplyNodeFilter();
+        _nodeFilterBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && !string.IsNullOrEmpty(_nodeFilterBox.Text))
+            {
+                _nodeFilterBox.Text = "";
+                e.Handled = true;
+            }
+        };
+
         var importRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 6) };
         importRow.Children.Add(Pad(UiKit.Key("subs.targetProfile", "fieldLabel")));
         importRow.Children.Add(Pad(_targetCombo));
         importRow.Children.Add(Pad(_addButton));
         importRow.Children.Add(Pad(_addGroupButton));
         importRow.Children.Add(Pad(UiKit.Button("subs.createProfile", () => CreateProfile(), "link")));
+        importRow.Children.Add(Pad(_nodeFilterBox));
 
-        var rightGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*") };
-        var sep = UiKit.Separator();
-        var nodesScroll = new ScrollViewer
+        _nodesTableHeader = new Grid
         {
-            Content = _nodesHost,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            ColumnDefinitions = new ColumnDefinitions("2*,1.1*,1.6*,Auto"),
+            Margin = new Thickness(12, 0, 12, 4),
         };
+        AddHeader(_nodesTableHeader, 0, "subs.nodeName");
+        AddHeader(_nodesTableHeader, 1, "subs.method");
+        AddHeader(_nodesTableHeader, 2, "subs.server");
+        AddHeader(_nodesTableHeader, 3, "ui.info");
+
+        var yesText = Loc.T("ui.yes");
+        var unsupportedText = Loc.T("subs.unsupported");
+        _nodesList = new ListBox
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            ItemTemplate = new FuncDataTemplate<SubscriptionNode>((node, _) =>
+            {
+                if (node is null)
+                    return new Border();
+                var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("2*,1.1*,1.6*,Auto") };
+                var name = UiKit.Text(node.Name, null, size: 12, wrap: true);
+                name.Margin = new Thickness(0, 2, 8, 2);
+                Grid.SetColumn(name, 0);
+                var method = UiKit.Text(node.Method, "mono", size: 11.5, wrap: true);
+                method.Margin = new Thickness(0, 2, 8, 2);
+                Grid.SetColumn(method, 1);
+                var endpoint = UiKit.Text(node.Endpoint, "mono", size: 11.5, wrap: true);
+                endpoint.Margin = new Thickness(0, 2, 8, 2);
+                Grid.SetColumn(endpoint, 2);
+                var badge = UiKit.Badge(
+                    node.Supported ? yesText : unsupportedText,
+                    node.Supported ? UiKit.SuccessSolidBrush : UiKit.DangerSolidBrush);
+                badge.Margin = new Thickness(0, 2, 0, 2);
+                Grid.SetColumn(badge, 3);
+                grid.Children.Add(name);
+                grid.Children.Add(method);
+                grid.Children.Add(endpoint);
+                grid.Children.Add(badge);
+
+                if (node.Supported || node.Note.Length == 0)
+                    return grid;
+
+                var stack = new StackPanel { Spacing = 2 };
+                stack.Children.Add(grid);
+                stack.Children.Add(UiKit.Text(node.Note, "caption", wrap: true));
+                return stack;
+            }),
+        };
+
+        var nodesContainer = new Grid();
+        nodesContainer.Children.Add(_nodesList);
+        nodesContainer.Children.Add(_emptyNodes);
+
+        var rightGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*") };
+        var sep = UiKit.Separator();
         Grid.SetRow(detailHeader, 0);
         Grid.SetRow(importRow, 1);
         Grid.SetRow(sep, 2);
-        Grid.SetRow(nodesScroll, 3);
+        Grid.SetRow(_nodesTableHeader, 3);
+        Grid.SetRow(nodesContainer, 4);
         rightGrid.Children.Add(detailHeader);
         rightGrid.Children.Add(importRow);
         rightGrid.Children.Add(sep);
-        rightGrid.Children.Add(nodesScroll);
+        rightGrid.Children.Add(_nodesTableHeader);
+        rightGrid.Children.Add(nodesContainer);
         var right = UiKit.Card(rightGrid);
         right.Margin = new Thickness(0);
 
@@ -122,6 +194,13 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
     {
         c.Margin = new Thickness(0, 0, 8, 4);
         return c;
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        _addSubButton.IsEnabled = !busy;
+        _updateAllButton.IsEnabled = !busy;
     }
 
     private void OnChanged(object? sender, EventArgs e) =>
@@ -158,7 +237,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         if (SubscriptionService.LoadError.Length > 0)
         {
             _status.Text = SubscriptionService.LoadError;
-            _status.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+            _status.Foreground = UiKit.DangerSolidBrush;
         }
         else
         {
@@ -176,23 +255,20 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             var name = UiKit.Text(sub.Name, null, size: 13);
             name.FontWeight = FontWeight.SemiBold;
             row.Children.Add(name);
-            row.Children.Add(UiKit.Badge($"{sub.SupportedCount}/{sub.Nodes.Count}", sub.SupportedCount > 0 ? "#16A34A" : "#D97706"));
+            row.Children.Add(UiKit.Badge($"{sub.SupportedCount}/{sub.Nodes.Count}", sub.SupportedCount > 0 ? UiKit.SuccessSolidBrush : UiKit.WarningSolidBrush));
             title.Children.Add(row);
             title.Children.Add(UiKit.Caption(sub.LastUpdated is null
                 ? Loc.T("subs.noNodes")
-                : Loc.F("subs.lastUpdated") + " " + sub.LastUpdated.Value.ToString("yyyy-MM-dd HH:mm")));
+                : Loc.T("subs.lastUpdated") + " " + sub.LastUpdated.Value.ToString("yyyy-MM-dd HH:mm")));
 
             var card = new Border
             {
                 Child = title,
-                Padding = new Thickness(10, 8),
-                CornerRadius = new CornerRadius(8),
-                Background = new SolidColorBrush(selected ? (UiKit.IsDark ? Color.Parse("#1B2A44") : Color.Parse("#E8EFFE")) : Colors.Transparent),
-                BorderBrush = new SolidColorBrush(selected ? (UiKit.IsDark ? Color.Parse("#3B6FD4") : Color.Parse("#B9CFF9")) : Colors.Transparent),
-                BorderThickness = new Thickness(1),
-                Margin = new Thickness(0, 0, 0, 2),
                 Cursor = UiKit.HandCursor,
             };
+            card.Classes.Add("listItem");
+            if (selected)
+                card.Classes.Add("selected");
             card.PointerPressed += (_, _) =>
             {
                 _selectedId = sub.Id;
@@ -207,7 +283,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         {
             actions.Children.Add(Pad(UiKit.Button("subs.update", () => _ = UpdateAsync(selectedSub), "link")));
             actions.Children.Add(Pad(UiKit.Button("ui.edit", () => _ = EditAsync(selectedSub), "link")));
-            actions.Children.Add(Pad(UiKit.Button("ui.delete", () => _ = DeleteAsync(selectedSub), "link")));
+            actions.Children.Add(Pad(UiKit.Button("ui.delete", () => _ = DeleteAsync(selectedSub), "dangerLink")));
         }
         if (actions.Children.Count > 0)
             _listHost.Children.Add(actions);
@@ -217,7 +293,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
 
     private void RebuildDetails(SubscriptionInfo? sub)
     {
-        _nodesHost.Children.Clear();
+        _currentSub = sub;
         _addButton.IsEnabled = sub is not null && sub.Nodes.Any(n => n.Supported);
         _addGroupButton.IsEnabled = _addButton.IsEnabled;
 
@@ -228,7 +304,11 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             _detailMeta.ClearValue(TextBlock.ForegroundProperty);
             _detailMeta.Text = Loc.T("subs.subtitle");
             _detailMetaHost.Children.Add(_detailMeta);
-            _nodesHost.Children.Add(UiKit.Empty("subs.noNodes"));
+            _nodeFilterBox.IsVisible = false;
+            _nodesTableHeader.IsVisible = false;
+            _nodesList.ItemsSource = null;
+            _nodesList.IsVisible = false;
+            _emptyNodes.IsVisible = true;
             return;
         }
 
@@ -254,66 +334,58 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         if (sub.LastError.Length > 0)
         {
             _detailMeta.Text = PrivacyText.Scrub(sub.Url, sub.LastError);
-            _detailMeta.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+            _detailMeta.Foreground = UiKit.DangerSolidBrush;
             _detailMetaHost.Children.Add(_detailMeta);
         }
 
-        if (sub.Nodes.Count == 0)
+        _nodeFilterBox.IsVisible = sub.Nodes.Count > 0;
+        ApplyNodeFilter();
+    }
+
+    private void ApplyNodeFilter()
+    {
+        var nodes = _currentSub?.Nodes;
+        if (nodes is null || nodes.Count == 0)
         {
-            _nodesHost.Children.Add(UiKit.Empty("subs.noNodes"));
+            _nodesTableHeader.IsVisible = false;
+            _nodesList.ItemsSource = null;
+            _nodesList.IsVisible = false;
+            _emptyNodes.IsVisible = true;
             return;
         }
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("2*,1.1*,1.6*,Auto") };
-        for (var i = 0; i < 5; i++)
-            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-        AddHeader(grid, 0, "subs.nodeName");
-        AddHeader(grid, 1, "subs.method");
-        AddHeader(grid, 2, "subs.server");
-        AddHeader(grid, 3, "ui.info");
-
-        var row = 1;
-        foreach (var node in sub.Nodes)
+        var query = (_nodeFilterBox.Text ?? "").Trim();
+        IReadOnlyList<SubscriptionNode> visible;
+        if (query.Length == 0)
         {
-            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-            var name = UiKit.Text(node.Name, null, size: 12, wrap: true);
-            Set(grid, name, row, 0);
-            var method = UiKit.Text(node.Method, "mono", size: 11.5, wrap: true);
-            Set(grid, method, row, 1);
-            var endpoint = UiKit.Text(node.Endpoint, "mono", size: 11.5, wrap: true);
-            Set(grid, endpoint, row, 2);
-            if (node.Supported)
-                Set(grid, UiKit.Badge(Loc.T("ui.yes"), "#16A34A"), row, 3);
-            else
-                Set(grid, UiKit.Badge(Loc.T("subs.unsupported"), "#DC2626"), row, 3);
-
-            if (!node.Supported && node.Note.Length > 0)
-            {
-                grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                var note = UiKit.Text(node.Note, "caption", wrap: true);
-                Set(grid, note, row + 1, 0);
-                Grid.SetColumnSpan(note, 4);
-                row++;
-            }
-            row++;
+            visible = nodes;
         }
-        _nodesHost.Children.Add(grid);
+        else
+        {
+            var filtered = new List<SubscriptionNode>();
+            foreach (var n in nodes)
+            {
+                if (n.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    n.Server.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    n.Method.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    filtered.Add(n);
+                }
+            }
+            visible = filtered;
+        }
+
+        _nodesTableHeader.IsVisible = visible.Count > 0;
+        _nodesList.ItemsSource = visible;
+        _nodesList.IsVisible = visible.Count > 0;
+        _emptyNodes.IsVisible = visible.Count == 0;
     }
 
     private static void AddHeader(Grid grid, int column, string key)
     {
         var tb = UiKit.Text(key.Length == 0 ? "" : Loc.T(key), "caption");
-        Grid.SetRow(tb, 0);
         Grid.SetColumn(tb, column);
         grid.Children.Add(tb);
-    }
-
-    private static void Set(Grid grid, Control control, int row, int column)
-    {
-        Grid.SetRow(control, row);
-        Grid.SetColumn(control, column);
-        control.Margin = new Thickness(0, 3, 8, 3);
-        grid.Children.Add(control);
     }
 
     // -----------------------------------------------------------------------
@@ -345,7 +417,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             return;
         }
         _selectedId = info.Id;
-        _busy = true;
+        SetBusy(true);
         _status.Text = Loc.T("ui.loading");
         try
         {
@@ -360,7 +432,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         }
         finally
         {
-            _busy = false;
+            SetBusy(false);
         }
     }
 
@@ -373,7 +445,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             _status.Text = SubscriptionService.LoadError;
             return;
         }
-        _busy = true;
+        SetBusy(true);
         _selectedId = info.Id;
         _status.Text = Loc.F("subs.updating", info.Name);
         try
@@ -389,7 +461,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         }
         finally
         {
-            _busy = false;
+            SetBusy(false);
         }
     }
 
@@ -402,19 +474,44 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             _status.Text = SubscriptionService.LoadError;
             return;
         }
-        _busy = true;
+        var subs = SubscriptionService.All();
+        if (subs.Count == 0)
+            return;
+
+        SetBusy(true);
         var okCount = 0;
         var failCount = 0;
         try
         {
-            foreach (var info in SubscriptionService.All().ToArray())
+            using var gate = new SemaphoreSlim(4, 4);
+            var tasks = new List<Task>(subs.Count);
+            foreach (var info in subs)
             {
-                if (_disposed)
-                    return;
-                _status.Text = Loc.F("subs.updating", info.Name);
-                var (ok, _) = await SubscriptionService.UpdateAsync(info);
-                if (ok) okCount++; else failCount++;
+                tasks.Add(Task.Run(async () =>
+                {
+                    await gate.WaitAsync();
+                    try
+                    {
+                        if (_disposed)
+                            return;
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (!_disposed)
+                                _status.Text = Loc.F("subs.updating", info.Name);
+                        });
+                        var (ok, _) = await SubscriptionService.UpdateAsync(info, deferSave: true);
+                        if (ok) Interlocked.Increment(ref okCount);
+                        else Interlocked.Increment(ref failCount);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }));
             }
+            await Task.WhenAll(tasks);
+            SubscriptionService.Save();
+
             if (!_disposed)
                 _status.Text = Loc.F("rules.downloadAllDone", okCount, failCount);
         }
@@ -425,7 +522,7 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
         }
         finally
         {
-            _busy = false;
+            SetBusy(false);
         }
     }
 
@@ -458,7 +555,6 @@ public sealed class SubscriptionsPage : UserControl, IDisposable
             info.Url = oldUrl;
             _status.Text = SubscriptionService.SaveError;
             Rebuild();
-            return;
         }
     }
 

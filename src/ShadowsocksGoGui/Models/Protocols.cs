@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Frozen;
+
 namespace ShadowsocksGoGui.Models;
 
 public static class Protocols
@@ -11,16 +14,22 @@ public static class Protocols
     public const string Plain = "plain";
 
     public static readonly string[] ServerProtocols =
-    {
+    [
         "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
         "socks5", "http", "direct", "tproxy", "redirect", "none", "plain",
-    };
+    ];
 
     public static readonly string[] ClientProtocols =
-    {
+    [
         "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
         "socks5", "http", "direct", "none", "plain",
-    };
+    ];
+
+    private static readonly FrozenSet<string> ServerProtocolSet = ServerProtocols.ToFrozenSet(StringComparer.Ordinal);
+    private static readonly FrozenSet<string> ClientProtocolSet = ClientProtocols.ToFrozenSet(StringComparer.Ordinal);
+
+    public static bool IsKnownServerProtocol(string? protocol) => protocol is not null && ServerProtocolSet.Contains(protocol);
+    public static bool IsKnownClientProtocol(string? protocol) => protocol is not null && ClientProtocolSet.Contains(protocol);
 
     public static bool IsSs2022(string? protocol) =>
         protocol is "2022-blake3-aes-128-gcm" or "2022-blake3-aes-256-gcm";

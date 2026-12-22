@@ -190,6 +190,65 @@ public class FeatureTests
         Assert.Equal("4: servers[http-in].mtu, servers[http-in].psk +2", summary);
     }
 
+    [Fact]
+    public void ConfigDiff_RedactsEchKeysAndBuildsO1AncestorIndex()
+    {
+        const string before = """
+            {
+              "servers": [
+                {
+                  "name": "https-in",
+                  "http": {
+                    "encryptedClientHelloKeys": [{ "config": "old-cfg", "privateKey": "old-priv" }]
+                  }
+                }
+              ],
+              "clients": [
+                {
+                  "name": "https-out",
+                  "http": { "echConfigList": "old-list" }
+                }
+              ]
+            }
+            """;
+        const string after = """
+            {
+              "servers": [
+                {
+                  "name": "https-in",
+                  "http": {
+                    "encryptedClientHelloKeys": [{ "config": "new-cfg", "privateKey": "new-priv" }]
+                  }
+                }
+              ],
+              "clients": [
+                {
+                  "name": "https-out",
+                  "http": { "echConfigList": "new-list" }
+                }
+              ]
+            }
+            """;
+
+        var diffs = ConfigDiff.Compute(before, after);
+        var echKeyDiff = Assert.Single(diffs, d => d.Path == "servers[0].http.encryptedClientHelloKeys[0].privateKey");
+        Assert.Equal("••••••", echKeyDiff.Before);
+        Assert.Equal("••••••", echKeyDiff.After);
+
+        var echListDiff = Assert.Single(diffs, d => d.Path == "clients[0].http.echConfigList");
+        Assert.Equal("••••••", echListDiff.Before);
+        Assert.Equal("••••••", echListDiff.After);
+
+        var index = ConfigDiff.BuildChangedPathIndex(diffs);
+        Assert.Contains("servers", index);
+        Assert.Contains("servers[0]", index);
+        Assert.Contains("servers[0].http", index);
+        Assert.Contains("servers[0].http.encryptedClientHelloKeys", index);
+        Assert.Contains("clients[0].http.echConfigList", index);
+        Assert.DoesNotContain("servers[1]", index);
+        Assert.DoesNotContain("api", index);
+    }
+
     private static ProcessStartInfo CreateDelayedExitStartInfo(int delayMs, int exitCode)
     {
         if (OperatingSystem.IsWindows())

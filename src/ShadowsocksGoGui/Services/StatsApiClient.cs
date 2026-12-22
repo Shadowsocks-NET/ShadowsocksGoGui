@@ -44,12 +44,6 @@ public sealed class ApiResult<T>
 /// <summary>Client for the shadowsocks-go management API (<c>/api/ssm/v1</c>).</summary>
 public static class StatsApiClient
 {
-    private static readonly JsonSerializerOptions Options = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        NumberHandling = JsonNumberHandling.AllowReadingFromString,
-    };
-
     private static readonly string[] ByteUnits = ["B", "KB", "MB", "GB", "TB"];
 
     private static HttpClient CreateHttp()
@@ -105,48 +99,23 @@ public static class StatsApiClient
 
         var scheme = listener.EnableTls ? "https" : "http";
         var defaultPort = listener.EnableTls ? "443" : "80";
-        var (host, port) = SplitHostPort(address, defaultPort);
-        if (string.IsNullOrEmpty(host) || host is "0.0.0.0" or "::" or "*" or "[::]")
-            host = "127.0.0.1";
-        if (!host.Contains('.') && host.Contains(':') && !host.StartsWith('['))
-            host = "[" + host + "]";
+        HostPort.Split(address, out var hostSpan, out var portSpan);
+        if (portSpan.IsEmpty)
+            portSpan = defaultPort;
+        if (HostPort.IsWildcardHost(hostSpan))
+            hostSpan = "127.0.0.1";
+        var needsBrackets = !hostSpan.Contains('.') && hostSpan.Contains(':') && hostSpan[0] != '[';
 
-        var secret = (api.SecretPath ?? "").Trim();
-        var queryOrHash = secret.IndexOfAny(['?', '#']);
+        var secret = (api.SecretPath ?? "").AsSpan().Trim();
+        var queryOrHash = secret.IndexOfAny('?', '#');
         if (queryOrHash >= 0)
-            secret = secret[..queryOrHash];
-        if (secret.Length > 0 && !secret.StartsWith('/'))
-            secret = "/" + secret;
-        secret = secret.TrimEnd('/');
+            secret = secret.Slice(0, queryOrHash);
+        secret = secret.Trim('/');
 
-        return $"{scheme}://{host}:{port}{secret}";
-    }
-
-    private static (string Host, string Port) SplitHostPort(string address, string defaultPort)
-    {
-        if (address.StartsWith(':'))
-        {
-            var p = address[1..];
-            return ("127.0.0.1", p.Length > 0 ? p : defaultPort);
-        }
-        if (address.StartsWith('['))
-        {
-            var end = address.IndexOf(']');
-            if (end > 0 && address.Length > end + 1 && address[end + 1] == ':')
-            {
-                var p = address[(end + 2)..];
-                return (address[..(end + 1)], p.Length > 0 ? p : defaultPort);
-            }
-            return (address, defaultPort);
-        }
-
-        var firstColon = address.IndexOf(':');
-        var lastColon = address.LastIndexOf(':');
-        if (lastColon <= 0 || firstColon != lastColon)
-            return (address, defaultPort);
-
-        var port = address[(lastColon + 1)..];
-        return (address[..lastColon], port.Length > 0 ? port : defaultPort);
+        var hostFormatted = needsBrackets ? $"[{hostSpan}]" : hostSpan.ToString();
+        return secret.IsEmpty
+            ? $"{scheme}://{hostFormatted}:{portSpan}"
+            : $"{scheme}://{hostFormatted}:{portSpan}/{secret}";
     }
 
     private static string ScrubSecret(string? secretPath, string message)
@@ -162,8 +131,10 @@ public static class StatsApiClient
             return ApiResult<List<string>>.Fail("API is disabled or has no listener.");
         try
         {
-            var text = await Http.GetStringAsync($"{baseUrl}/api/ssm/v1/servers", ct);
-            var names = JsonSerializer.Deserialize<List<string>>(text, Options) ?? new();
+            using var response = await Http.GetAsync($"{baseUrl}/api/ssm/v1/servers", HttpCompletionOption.ResponseHeadersRead, ct);
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            var names = await JsonSerializer.DeserializeAsync(stream, AppJsonContext.StatsRead.ListString, ct) ?? [];
             return ApiResult<List<string>>.Success(names);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -185,8 +156,10 @@ public static class StatsApiClient
         try
         {
             var url = $"{baseUrl}/api/ssm/v1/servers/{Uri.EscapeDataString(serverName)}/stats" + (clear ? "?clear=true" : "");
-            var text = await Http.GetStringAsync(url, ct);
-            var stats = JsonSerializer.Deserialize<ServerStats>(text, Options) ?? new ServerStats();
+            using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            var stats = await JsonSerializer.DeserializeAsync(stream, AppJsonContext.StatsRead.ServerStats, ct) ?? new ServerStats();
             return ApiResult<ServerStats>.Success(stats);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

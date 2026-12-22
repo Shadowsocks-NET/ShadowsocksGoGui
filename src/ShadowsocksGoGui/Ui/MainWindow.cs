@@ -90,14 +90,7 @@ public sealed class MainWindow : Window
             if (index < 0)
                 return;
             EnsurePage(index);
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (_shutdownStarted)
-                    return;
-                var current = _tabs.SelectedIndex;
-                if (current >= 0)
-                    ReleasePagesExcept(current);
-            }, DispatcherPriority.Background);
+            UpdatePageActivation(index);
         };
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Margin = new Thickness(18) };
@@ -349,6 +342,7 @@ public sealed class MainWindow : Window
 
         _tabs.SelectedIndex = Math.Clamp(selected, 0, _tabs.Items.Count - 1);
         EnsurePage(_tabs.SelectedIndex);
+        UpdatePageActivation(_tabs.SelectedIndex);
         _appTitle.Text = Loc.T("app.title");
         _appTagline.Text = Loc.T("app.tagline");
         _settingsLink.Content = Loc.T("tab.settings");
@@ -394,23 +388,10 @@ public sealed class MainWindow : Window
         Diag.Log($"MainWindow: page {index} ready");
     }
 
-    private void ReleasePagesExcept(int keep)
+    private void UpdatePageActivation(int activeIndex)
     {
-        foreach (var index in _pageCache.Keys.ToList())
-        {
-            if (index == keep)
-                continue;
-            var page = _pageCache[index];
-            if (index < _tabs.Items.Count && _tabs.Items[index] is TabItem tab)
-                tab.Content = null;
-            if (page is IDisposable disposable)
-            {
-                try { disposable.Dispose(); }
-                catch { }
-            }
-            _pageCache.Remove(index);
-            Diag.Log($"MainWindow: released page {index}");
-        }
+        if (_pageCache.TryGetValue(0, out var home) && home is HomePage homePage)
+            homePage.SetActive(activeIndex == 0);
     }
 
     private void FitToScreen()
@@ -633,7 +614,7 @@ public sealed class MainWindow : Window
                 if (core.Length == 0)
                 {
                     _coreStatus.Text = Loc.T("home.coreNotFound");
-                    _coreStatus.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+                    _coreStatus.Foreground = UiKit.WarningSolidBrush;
                     continue;
                 }
                 var version = await CoreService.GetVersionAsync(core);
@@ -642,7 +623,7 @@ public sealed class MainWindow : Window
                 var running = AppHost.Core.IsRunning;
                 _coreStatus.Text = (version.Length > 0 ? version : "shadowsocks-go") +
                                    (running ? " · " + Loc.T("ui.running") : "");
-                _coreStatus.Foreground = new SolidColorBrush(Color.Parse(running ? "#16A34A" : "#6B7280"));
+                _coreStatus.Foreground = running ? UiKit.SuccessSolidBrush : UiKit.SecondaryBrush;
             } while (_versionRefreshQueued && !_shutdownStarted);
         }
         finally
@@ -721,12 +702,36 @@ public sealed class MainWindow : Window
     {
         if (!AppHost.Settings.CheckSubscriptionUpdatesOnStartup)
             return;
-        foreach (var sub in SubscriptionService.All().ToArray())
+        var subs = SubscriptionService.All();
+        if (subs.Count == 0)
+            return;
+
+        var anyUpdated = false;
+        using var gate = new SemaphoreSlim(3, 3);
+        var tasks = new List<Task>(subs.Count);
+        foreach (var sub in subs)
         {
-            if (!CanRunStartupNetworkChecks())
-                return;
-            try { await SubscriptionService.UpdateAsync(sub); }
-            catch { }
+            tasks.Add(Task.Run(async () =>
+            {
+                await gate.WaitAsync();
+                try
+                {
+                    if (!CanRunStartupNetworkChecks())
+                        return;
+                    await SubscriptionService.UpdateAsync(sub, deferSave: true);
+                    anyUpdated = true;
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }));
         }
+        await Task.WhenAll(tasks);
+        if (anyUpdated)
+            SubscriptionService.Save();
     }
 }

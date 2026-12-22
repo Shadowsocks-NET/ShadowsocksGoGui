@@ -1,6 +1,6 @@
 using System;
+using System.Buffers;
 using System.Security.Cryptography;
-using ShadowsocksGoGui.Models;
 
 namespace ShadowsocksGoGui.Services;
 
@@ -21,7 +21,9 @@ public static class PskUtil
         var len = ExpectedKeyLength(protocol);
         if (len == 0)
             len = 16;
-        return Convert.ToBase64String(RandomNumberGenerator.GetBytes(len));
+        Span<byte> bytes = stackalloc byte[len];
+        RandomNumberGenerator.Fill(bytes);
+        return Convert.ToBase64String(bytes);
     }
 
     /// <summary>Returns the decoded byte length, or -1 when the value is not valid standard base64.</summary>
@@ -29,19 +31,31 @@ public static class PskUtil
     {
         if (string.IsNullOrWhiteSpace(base64))
             return 0;
+
+        var span = base64.AsSpan();
         // Go's base64.StdEncoding rejects spaces/tabs, whereas .NET silently ignores whitespace.
-        foreach (var c in base64)
+        foreach (var c in span)
         {
             if (char.IsWhiteSpace(c))
                 return -1;
         }
+
+        if ((span.Length & 3) != 0)
+            return -1;
+
+        var maxDecoded = (span.Length / 4) * 3;
+        byte[]? rented = null;
+        var dst = maxDecoded <= 256
+            ? stackalloc byte[maxDecoded]
+            : (rented = ArrayPool<byte>.Shared.Rent(maxDecoded)).AsSpan(0, maxDecoded);
         try
         {
-            return Convert.FromBase64String(base64).Length;
+            return Convert.TryFromBase64Chars(span, dst, out var bytesWritten) ? bytesWritten : -1;
         }
-        catch
+        finally
         {
-            return -1;
+            if (rented is not null)
+                ArrayPool<byte>.Shared.Return(rented);
         }
     }
 }

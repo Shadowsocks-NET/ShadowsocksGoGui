@@ -20,7 +20,7 @@ internal static class AtomicFile
     // Settings, profiles, rule sets and subscriptions can be saved from different threads
     // (autosave timer, shutdown flush, background downloads). Serialize replacements so a
     // save cannot race another save of the same path or overwrite its backup.
-    private static readonly object Gate = new();
+    private static readonly Lock Gate = new();
 
     /// <summary>Writes UTF-8 (no BOM) text to a temporary file and swaps it in atomically.</summary>
     public static void WriteAllText(string path, string text, bool keepBackup = true)
@@ -167,15 +167,38 @@ internal static class AtomicFile
     }
 
     /// <summary>Copies a stream while enforcing a hard byte limit (guards against decompression bombs).</summary>
-    public static Task<long> CopyAsync(Stream source, Stream destination, long maxBytes,
-        CancellationToken ct = default) =>
+    public static Task<long> CopyAsync(Stream source, Stream destination, long maxBytes, CancellationToken ct = default) =>
         CopyAsync(source, destination, maxBytes, totalBytes: 0, progress: null, ct);
 
     /// <summary>Copies a stream while enforcing a hard byte limit and optionally reporting progress.</summary>
     public static async Task<long> CopyAsync(Stream source, Stream destination, long maxBytes,
         long totalBytes, IProgress<(long Received, long Total)>? progress, CancellationToken ct = default)
     {
-        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+        var (written, _) = await CopyCoreAsync(source, destination, maxBytes, totalBytes, progress, hash: null, ct)
+            .ConfigureAwait(false);
+        return written;
+    }
+
+    /// <summary>
+    /// Copies a stream while computing its lowercase hex SHA-256 digest in a single pass,
+    /// avoiding a second disk read after download completes.
+    /// </summary>
+    public static async Task<(long Bytes, string Sha256Hex)> CopyAndHashSha256Async(
+        Stream source, Stream destination, long maxBytes, long totalBytes,
+        IProgress<(long Received, long Total)>? progress, CancellationToken ct = default)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var (written, digest) = await CopyCoreAsync(source, destination, maxBytes, totalBytes, progress, hash, ct)
+            .ConfigureAwait(false);
+        return (written, digest!);
+    }
+
+    private static async Task<(long Bytes, string? Sha256Hex)> CopyCoreAsync(
+        Stream source, Stream destination, long maxBytes, long totalBytes,
+        IProgress<(long Received, long Total)>? progress, IncrementalHash? hash, CancellationToken ct)
+    {
+        const int chunkSize = 81920;
+        var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
         try
         {
             long total = 0;
@@ -183,12 +206,16 @@ internal static class AtomicFile
             var lastReportedAt = Stopwatch.GetTimestamp();
             while (true)
             {
-                var read = await source.ReadAsync(buffer.AsMemory(0, 81920), ct).ConfigureAwait(false);
+                var read = await source.ReadAsync(buffer.AsMemory(0, chunkSize), ct).ConfigureAwait(false);
                 if (read == 0)
                 {
                     if (progress is not null && total != lastReportedBytes)
                         progress.Report((total, totalBytes));
-                    return total;
+                    if (hash is null)
+                        return (total, null);
+                    Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+                    hash.GetHashAndReset(digest);
+                    return (total, Convert.ToHexStringLower(digest));
                 }
 
                 total += read;
@@ -196,6 +223,7 @@ internal static class AtomicFile
                     throw new InvalidDataException(
                         $"Data exceeded the {FormatByteLimit(maxBytes)} limit and was rejected.");
 
+                hash?.AppendData(buffer.AsSpan(0, read));
                 await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 if (progress is not null)
                 {
@@ -229,10 +257,9 @@ internal static class AtomicFile
     /// <summary>Computes the lowercase hex SHA-256 digest of a file.</summary>
     public static async Task<string> ComputeSha256Async(string path, CancellationToken ct = default)
     {
-        await using var stream = File.OpenRead(path);
-        using var sha = SHA256.Create();
-        var hash = await sha.ComputeHashAsync(stream, ct).ConfigureAwait(false);
-        return Convert.ToHexString(hash).ToLowerInvariant();
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var hash = await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
+        return Convert.ToHexStringLower(hash);
     }
 
     /// <summary>Compares a computed lowercase hex SHA-256 digest with an expected hex string or <c>sha256:</c>-prefixed digest.</summary>
@@ -240,10 +267,10 @@ internal static class AtomicFile
     {
         if (string.IsNullOrWhiteSpace(digestOrHex))
             return false;
-        var expected = digestOrHex.Trim();
+        var expected = digestOrHex.AsSpan().Trim();
         if (expected.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-            expected = expected["sha256:".Length..];
-        return expected.Length == 64 && string.Equals(actualHex, expected, StringComparison.OrdinalIgnoreCase);
+            expected = expected.Slice("sha256:".Length);
+        return expected.Length == 64 && actualHex.AsSpan().Equals(expected, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void DeleteTemps(string full)
@@ -260,10 +287,14 @@ internal static class AtomicFile
         {
             foreach (var file in Directory.EnumerateFiles(dir))
             {
-                var name = Path.GetFileName(file);
-                if (name.StartsWith(fileName + ".", comparison) &&
+                var name = Path.GetFileName(file.AsSpan());
+                if (name.Length > fileName.Length + 5 &&
+                    name.StartsWith(fileName, comparison) &&
+                    name[fileName.Length] == '.' &&
                     name.EndsWith(".tmp", comparison))
+                {
                     TryDelete(file);
+                }
             }
         }
         catch
@@ -282,21 +313,11 @@ internal static class AtomicFile
 /// untrusted decompression stream so archives can be parsed in a single pass without
 /// materializing an intermediate uncompressed file on disk.
 /// </summary>
-internal sealed class BoundedReadStream : Stream
+internal sealed class BoundedReadStream(Stream inner, long maxBytes, bool leaveOpen = false) : Stream
 {
-    private readonly Stream _inner;
-    private readonly long _maxBytes;
-    private readonly bool _leaveOpen;
     private long _totalRead;
 
-    public BoundedReadStream(Stream inner, long maxBytes, bool leaveOpen = false)
-    {
-        _inner = inner;
-        _maxBytes = maxBytes;
-        _leaveOpen = leaveOpen;
-    }
-
-    public override bool CanRead => _inner.CanRead;
+    public override bool CanRead => inner.CanRead;
     public override bool CanSeek => false;
     public override bool CanWrite => false;
     public override long Length => throw new NotSupportedException();
@@ -311,7 +332,7 @@ internal sealed class BoundedReadStream : Stream
 
     public override int Read(Span<byte> buffer)
     {
-        var read = _inner.Read(buffer);
+        var read = inner.Read(buffer);
         Account(read);
         return read;
     }
@@ -321,7 +342,7 @@ internal sealed class BoundedReadStream : Stream
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        var read = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        var read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
         Account(read);
         return read;
     }
@@ -336,15 +357,15 @@ internal sealed class BoundedReadStream : Stream
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !_leaveOpen)
-            _inner.Dispose();
+        if (disposing && !leaveOpen)
+            inner.Dispose();
         base.Dispose(disposing);
     }
 
     public override async ValueTask DisposeAsync()
     {
-        if (!_leaveOpen)
-            await _inner.DisposeAsync().ConfigureAwait(false);
+        if (!leaveOpen)
+            await inner.DisposeAsync().ConfigureAwait(false);
         await base.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -353,8 +374,8 @@ internal sealed class BoundedReadStream : Stream
         if (read <= 0)
             return;
         _totalRead += read;
-        if (_totalRead > _maxBytes)
+        if (_totalRead > maxBytes)
             throw new InvalidDataException(
-                $"Data exceeded the {AtomicFile.FormatByteLimit(_maxBytes)} limit and was rejected.");
+                $"Data exceeded the {AtomicFile.FormatByteLimit(maxBytes)} limit and was rejected.");
     }
 }

@@ -1,79 +1,63 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
-using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace ShadowsocksGoGui.Services;
 
 /// <summary>Global application preferences (not part of any shadowsocks-go profile).</summary>
-public sealed class AppSettings : ObservableObject
+public sealed class AppSettings : INotifyPropertyChanged
 {
-    private string _corePath = "";
-    private bool _autoCheckCoreUpdates;
-    private bool _autoDownloadCoreUpdates;
-    private string _language = "";
-    private string _theme = "system";
-    private string _logLevel = "warn";
-    private int _statsRefreshSeconds = 5;
-    private bool _showInlineHelp = true;
-    private string _lastProfile = "";
-    private bool _confirmDestructiveActions = true;
-    private bool _checkSubscriptionUpdatesOnStartup;
-    private bool _enableTrayIcon = OperatingSystem.IsWindows();
-    private bool _closeToTray = OperatingSystem.IsWindows();
-    private bool _startMinimized;
-    private bool _autoStartAtLogin;
-    private bool _autoConnectOnStartup;
-    private bool _syncSystemProxy = OperatingSystem.IsWindows();
-    private string _systemProxyBypass = "";
-    private bool _autoRestartCoreOnCrash = true;
-    private string _startupProfileMode = "last";
-    private string _startupProfile = "";
-    private bool _coreLogToFile = true;
-    private int _coreLogRetentionDays = 30;
+    public event PropertyChangedEventHandler? PropertyChanged;
 
-    public string CorePath { get => _corePath; set { if (SetProperty(ref _corePath, value ?? "")) AppSettingsStore.RequestSave(); } }
-    public bool AutoCheckCoreUpdates { get => _autoCheckCoreUpdates; set { if (SetProperty(ref _autoCheckCoreUpdates, value)) AppSettingsStore.RequestSave(); } }
-    public bool AutoDownloadCoreUpdates { get => _autoDownloadCoreUpdates; set { if (SetProperty(ref _autoDownloadCoreUpdates, value)) AppSettingsStore.RequestSave(); } }
-    public string Language { get => _language; set { if (SetProperty(ref _language, value ?? "")) AppSettingsStore.RequestSave(); } }
-    public string Theme { get => _theme; set { if (SetProperty(ref _theme, value ?? "system")) AppSettingsStore.RequestSave(); } }
-    public string LogLevel { get => _logLevel; set { if (SetProperty(ref _logLevel, value ?? "warn")) AppSettingsStore.RequestSave(); } }
-    public int StatsRefreshSeconds { get => _statsRefreshSeconds; set { if (SetProperty(ref _statsRefreshSeconds, Math.Clamp(value, 1, 300))) AppSettingsStore.RequestSave(); } }
-    public bool ShowInlineHelp { get => _showInlineHelp; set { if (SetProperty(ref _showInlineHelp, value)) AppSettingsStore.RequestSave(); } }
-    public string LastProfile { get => _lastProfile; set { if (SetProperty(ref _lastProfile, value ?? "")) AppSettingsStore.RequestSave(); } }
-    public bool ConfirmDestructiveActions { get => _confirmDestructiveActions; set { if (SetProperty(ref _confirmDestructiveActions, value)) AppSettingsStore.RequestSave(); } }
-    public bool CheckSubscriptionUpdatesOnStartup { get => _checkSubscriptionUpdatesOnStartup; set { if (SetProperty(ref _checkSubscriptionUpdatesOnStartup, value)) AppSettingsStore.RequestSave(); } }
-    public bool EnableTrayIcon { get => _enableTrayIcon; set { if (SetProperty(ref _enableTrayIcon, value)) AppSettingsStore.RequestSave(); } }
-    public bool CloseToTray { get => _closeToTray; set { if (SetProperty(ref _closeToTray, value)) AppSettingsStore.RequestSave(); } }
-    public bool StartMinimized { get => _startMinimized; set { if (SetProperty(ref _startMinimized, value)) AppSettingsStore.RequestSave(); } }
-    public bool AutoStartAtLogin { get => _autoStartAtLogin; set { if (SetProperty(ref _autoStartAtLogin, value)) AppSettingsStore.RequestSave(); } }
-    public bool AutoConnectOnStartup { get => _autoConnectOnStartup; set { if (SetProperty(ref _autoConnectOnStartup, value)) AppSettingsStore.RequestSave(); } }
-    public bool SyncSystemProxy { get => _syncSystemProxy; set { if (SetProperty(ref _syncSystemProxy, value)) AppSettingsStore.RequestSave(); } }
-    public string SystemProxyBypass { get => _systemProxyBypass; set { if (SetProperty(ref _systemProxyBypass, value ?? "")) AppSettingsStore.RequestSave(); } }
-    public bool AutoRestartCoreOnCrash { get => _autoRestartCoreOnCrash; set { if (SetProperty(ref _autoRestartCoreOnCrash, value)) AppSettingsStore.RequestSave(); } }
-    public string StartupProfileMode { get => _startupProfileMode; set { if (SetProperty(ref _startupProfileMode, value ?? "last")) AppSettingsStore.RequestSave(); } }
-    public string StartupProfile { get => _startupProfile; set { if (SetProperty(ref _startupProfile, value ?? "")) AppSettingsStore.RequestSave(); } }
+    private bool SetProperty<T>(ref T storage, T value, [CallerMemberName] string? propertyName = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(storage, value))
+            return false;
+        storage = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        return true;
+    }
+    public string CorePath { get => field; set { if (SetProperty(ref field, value ?? "")) AppSettingsStore.RequestSave(); } } = "";
+    public bool AutoCheckCoreUpdates { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } }
+    public bool AutoDownloadCoreUpdates { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } }
+    public string Language { get => field; set { if (SetProperty(ref field, value ?? "")) AppSettingsStore.RequestSave(); } } = "";
+    public string Theme { get => field; set { if (SetProperty(ref field, value ?? "system")) AppSettingsStore.RequestSave(); } } = "system";
+    public string LogLevel { get => field; set { if (SetProperty(ref field, value ?? "warn")) AppSettingsStore.RequestSave(); } } = "warn";
+    public int StatsRefreshSeconds { get => field; set { if (SetProperty(ref field, Math.Clamp(value, 1, 300))) AppSettingsStore.RequestSave(); } } = 5;
+    public bool ShowInlineHelp { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } } = true;
+    public string LastProfile { get => field; set { if (SetProperty(ref field, value ?? "")) AppSettingsStore.RequestSave(); } } = "";
+    public bool ConfirmDestructiveActions { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } } = true;
+    public bool CheckSubscriptionUpdatesOnStartup { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } }
+    public bool EnableTrayIcon { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } } = OperatingSystem.IsWindows();
+    public bool CloseToTray { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } } = OperatingSystem.IsWindows();
+    public bool StartMinimized { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } }
+    public bool AutoStartAtLogin { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } }
+    public bool AutoConnectOnStartup { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } }
+    public bool SyncSystemProxy { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } } = OperatingSystem.IsWindows();
+    public string SystemProxyBypass { get => field; set { if (SetProperty(ref field, value ?? "")) AppSettingsStore.RequestSave(); } } = "";
+    public bool AutoRestartCoreOnCrash { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } } = true;
+    public string StartupProfileMode { get => field; set { if (SetProperty(ref field, value ?? "last")) AppSettingsStore.RequestSave(); } } = "last";
+    public string StartupProfile { get => field; set { if (SetProperty(ref field, value ?? "")) AppSettingsStore.RequestSave(); } } = "";
 
     /// <summary>Keeps the core's own stdout/stderr in daily files, like the WinSW service did.</summary>
-    public bool CoreLogToFile { get => _coreLogToFile; set { if (SetProperty(ref _coreLogToFile, value)) AppSettingsStore.RequestSave(); } }
+    public bool CoreLogToFile { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } } = true;
 
     /// <summary>Days of core log files to keep; 0 keeps every file.</summary>
-    public int CoreLogRetentionDays
-    {
-        get => _coreLogRetentionDays;
-        set { if (SetProperty(ref _coreLogRetentionDays, Math.Clamp(value, 0, 3650))) AppSettingsStore.RequestSave(); }
-    }
+    public int CoreLogRetentionDays { get => field; set { if (SetProperty(ref field, Math.Clamp(value, 0, 3650))) AppSettingsStore.RequestSave(); } } = 30;
 }
 
 public static class AppSettingsStore
 {
-    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
-    private static readonly object Gate = new();
-    private static readonly object IoGate = new();
+    private static readonly Lock Gate = new();
+    private static readonly Lock IoGate = new();
     private static AppSettings? _current;
     private static string? _pending;
-    private static System.Threading.Timer? _timer;
+    private static Timer? _timer;
     private static int _suppressSaveDepth;
 
     public static AppSettings Load()
@@ -114,8 +98,11 @@ public static class AppSettingsStore
     {
         try
         {
-            var text = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<AppSettings>(text, Options);
+            var bytes = File.ReadAllBytes(path);
+            ReadOnlySpan<byte> span = bytes;
+            if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+                span = span.Slice(3);
+            return JsonSerializer.Deserialize(span, AppJsonContext.Indented.AppSettings);
         }
         catch (Exception ex)
         {
@@ -126,7 +113,7 @@ public static class AppSettingsStore
 
     private static string DetectDefaultLanguage()
     {
-        var culture = System.Globalization.CultureInfo.CurrentUICulture;
+        var culture = CultureInfo.CurrentUICulture;
         return culture.TwoLetterISOLanguageName.Equals("zh", StringComparison.OrdinalIgnoreCase)
             ? "zh-Hans"
             : "en";
@@ -148,7 +135,7 @@ public static class AppSettingsStore
         string json;
         try
         {
-            json = JsonSerializer.Serialize(current, Options);
+            json = JsonSerializer.Serialize(current, AppJsonContext.Indented.AppSettings);
         }
         catch (Exception ex)
         {
@@ -159,8 +146,7 @@ public static class AppSettingsStore
         lock (Gate)
         {
             _pending = json;
-            _timer ??= new System.Threading.Timer(_ => Flush(), null,
-                Timeout.Infinite, Timeout.Infinite);
+            _timer ??= new Timer(static _ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
             _timer.Change(600, Timeout.Infinite);
         }
     }

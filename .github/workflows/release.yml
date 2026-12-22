@@ -22,21 +22,27 @@ jobs:
           - os: windows-latest
             rid: win-x64
             exe: ShadowsocksGoGui.exe
+            r2r: true
           - os: windows-latest
             rid: win-arm64
             exe: ShadowsocksGoGui.exe
+            r2r: true
           - os: ubuntu-latest
             rid: linux-x64
             exe: ShadowsocksGoGui
+            r2r: true
           - os: ubuntu-latest
             rid: linux-arm64
             exe: ShadowsocksGoGui
+            r2r: true
           - os: ubuntu-latest
             rid: osx-x64
             exe: ShadowsocksGoGui
+            r2r: false
           - os: macos-latest
             rid: osx-arm64
             exe: ShadowsocksGoGui
+            r2r: true
 
     steps:
       - name: Check out release tag
@@ -59,6 +65,8 @@ jobs:
             -r "${{ matrix.rid }}" \
             --self-contained true \
             -p:PublishSingleFile=true \
+            -p:PublishTrimmed=true \
+            -p:PublishReadyToRun="${{ matrix.r2r }}" \
             -p:IncludeNativeLibrariesForSelfExtract=false \
             -p:EnableCompressionInSingleFile=false \
             -p:DebugType=None \

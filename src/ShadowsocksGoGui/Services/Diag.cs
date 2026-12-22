@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace ShadowsocksGoGui.Services;
 
@@ -8,7 +10,8 @@ namespace ShadowsocksGoGui.Services;
 public static class Diag
 {
     private const long MaxLogBytes = 512 * 1024;
-    private static readonly object Gate = new();
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+    private static readonly Lock Gate = new();
     private static string? _initializedPath;
     private static long _writtenBytes;
 
@@ -60,11 +63,11 @@ public static class Diag
             try
             {
                 var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.CurrentManagedThreadId}] {message}{Environment.NewLine}";
-                var created = !File.Exists(path);
-                File.AppendAllText(path, line, Encoding.UTF8);
+                var created = _writtenBytes == 0 && !File.Exists(path);
+                File.AppendAllText(path, line, Utf8NoBom);
                 if (created)
                     AppPaths.RestrictFile(path);
-                _writtenBytes += Encoding.UTF8.GetByteCount(line);
+                _writtenBytes += Utf8NoBom.GetByteCount(line);
             }
             catch
             {
@@ -85,7 +88,7 @@ internal static class StartupDiagnostics
             if (e.ExceptionObject is Exception ex)
                 Diag.Exception("UnhandledException", ex);
         };
-        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, e) =>
+        TaskScheduler.UnobservedTaskException += (_, e) =>
         {
             Diag.Exception("UnobservedTaskException", e.Exception);
             e.SetObserved();

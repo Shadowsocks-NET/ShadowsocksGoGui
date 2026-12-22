@@ -182,4 +182,35 @@ public class CoreWebProxyTests
             SafeHttp.SendOverrideForTests = originalSender;
         }
     }
+
+    [Fact]
+    public async Task SafeHttp_HttpsToHttpRedirectDowngrade_AbortsWithoutRouteFallback()
+    {
+        var originalCore = CoreWebProxy.Resolver;
+        var originalSystem = CoreWebProxy.SystemProxyResolver;
+        var originalSender = SafeHttp.SendOverrideForTests;
+        var attempts = new List<string>();
+        try
+        {
+            CoreWebProxy.Resolver = () => new Uri("http://127.0.0.1:8080");
+            CoreWebProxy.SystemProxyResolver = _ => null;
+            SafeHttp.SendOverrideForTests = (route, _, _, _) =>
+            {
+                attempts.Add(route.Name);
+                var resp = new HttpResponseMessage(HttpStatusCode.Found);
+                resp.Headers.Location = new Uri("http://downgraded.example.com/payload");
+                return Task.FromResult(resp);
+            };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                SafeHttp.ResolveRedirectAsync("https://example.com/latest", static _ => false));
+            Assert.Equal(new[] { "core" }, attempts);
+        }
+        finally
+        {
+            CoreWebProxy.Resolver = originalCore;
+            CoreWebProxy.SystemProxyResolver = originalSystem;
+            SafeHttp.SendOverrideForTests = originalSender;
+        }
+    }
 }

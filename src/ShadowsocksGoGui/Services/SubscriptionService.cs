@@ -52,13 +52,15 @@ public sealed class SubscriptionInfo
     public int SupportedCount => Nodes.Count(n => n.Supported);
 }
 
-public static class SubscriptionService
+public static partial class SubscriptionService
 {
     private const long MaxSubscriptionBytes = 16L * 1024 * 1024;
-    private static readonly object Gate = new();
-    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+    private static readonly Lock Gate = new();
 
-    private static List<SubscriptionInfo> _subs = new();
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex WhitespaceRegex();
+
+    private static List<SubscriptionInfo> _subs = [];
     private static bool _loaded;
     private static string _loadError = "";
     private static string _saveError = "";
@@ -113,8 +115,8 @@ public static class SubscriptionService
                 }
                 else
                 {
-                    var wrapper = JsonSerializer.Deserialize<Wrapper>(unprotected.Text);
-                    loadedSubs = wrapper?.Subscriptions ?? new List<SubscriptionInfo>();
+                    var wrapper = JsonSerializer.Deserialize(unprotected.Text, AppJsonContext.Indented.Wrapper);
+                    loadedSubs = wrapper?.Subscriptions ?? [];
                 }
             }
         }
@@ -133,9 +135,9 @@ public static class SubscriptionService
         Changed?.Invoke(null, EventArgs.Empty);
     }
 
-    private sealed class Wrapper
+    internal sealed class Wrapper
     {
-        public List<SubscriptionInfo> Subscriptions { get; set; } = new();
+        public List<SubscriptionInfo> Subscriptions { get; set; } = [];
     }
 
     /// <summary>Persists the current list. Returns false without touching the file when that is unsafe.</summary>
@@ -151,7 +153,7 @@ public static class SubscriptionService
                 _saveError = Loc.T("subs.storageReadOnly");
                 return false;
             }
-            json = JsonSerializer.Serialize(new Wrapper { Subscriptions = _subs }, WriteOptions);
+            json = JsonSerializer.Serialize(new Wrapper { Subscriptions = _subs }, AppJsonContext.Indented.Wrapper);
         }
 
         try
@@ -235,42 +237,49 @@ public static class SubscriptionService
     }
 
     public static async Task<(bool Ok, string Message)> UpdateAsync(
-        SubscriptionInfo info, IProgress<string>? progress = null, CancellationToken ct = default)
+        SubscriptionInfo info, IProgress<string>? progress = null, CancellationToken ct = default, bool deferSave = false)
     {
         EnsureLoaded();
         if (IsReadOnly)
             return (false, LoadError);
-        if (string.IsNullOrWhiteSpace(info.Url))
+        string url;
+        lock (Gate)
+            url = info.Url;
+        if (string.IsNullOrWhiteSpace(url))
             return (false, "No subscription URL.");
-        if (!SafeHttp.TryParseHttps(info.Url, out _, out _))
+        if (!SafeHttp.TryParseHttps(url, out _, out _))
         {
-            info.LastError = Loc.T("subs.httpsOnly");
-            Save();
-            return (false, info.LastError);
+            var err = Loc.T("subs.httpsOnly");
+            lock (Gate) info.LastError = err;
+            if (!deferSave) Save();
+            return (false, err);
         }
 
         try
         {
-            progress?.Report(Loc.F("subs.fetchingHost", SafeHttp.DescribeHost(info.Url)));
-            var text = await SafeHttp.GetStringAsync(info.Url, ct, MaxSubscriptionBytes);
+            progress?.Report(Loc.F("subs.fetchingHost", SafeHttp.DescribeHost(url)));
+            var text = await SafeHttp.GetStringAsync(url, ct, MaxSubscriptionBytes);
             var (nodes, skipped, error) = ParseSubscription(text);
             if (error is not null)
             {
-                info.LastError = error;
-                Save();
+                lock (Gate) info.LastError = error;
+                if (!deferSave) Save();
                 return (false, error);
             }
 
-            var prevNodes = info.Nodes;
-            var prevUpdated = info.LastUpdated;
-            var prevError = info.LastError;
+            List<SubscriptionNode> prevNodes;
+            DateTime? prevUpdated;
+            string prevError;
             lock (Gate)
             {
+                prevNodes = info.Nodes;
+                prevUpdated = info.LastUpdated;
+                prevError = info.LastError;
                 info.Nodes = nodes;
                 info.LastUpdated = DateTime.Now;
                 info.LastError = "";
             }
-            if (!Save())
+            if (!deferSave && !Save())
             {
                 lock (Gate)
                 {
@@ -282,7 +291,10 @@ public static class SubscriptionService
             }
             if (nodes.Count == 0)
                 return (true, Loc.T("subs.noNodesFound"));
-            var summary = Loc.F("subs.updateSummary", nodes.Count, nodes.Count(n => n.Supported));
+            var supportedCount = 0;
+            foreach (var n in nodes)
+                if (n.Supported) supportedCount++;
+            var summary = Loc.F("subs.updateSummary", nodes.Count, supportedCount);
             if (skipped > 0)
                 summary += Loc.F("subs.skippedSuffix", skipped);
             return (true, summary);
@@ -293,9 +305,9 @@ public static class SubscriptionService
         }
         catch (Exception ex)
         {
-            var scrubbed = PrivacyText.Scrub(info.Url, ex.Message);
-            info.LastError = scrubbed;
-            Save();
+            var scrubbed = PrivacyText.Scrub(url, ex.Message);
+            lock (Gate) info.LastError = scrubbed;
+            if (!deferSave) Save();
             return (false, scrubbed);
         }
     }
@@ -421,11 +433,12 @@ public static class SubscriptionService
             if (endpoint.Length == 0)
                 endpoint = GetString(e, "udpAddress");
 
-            if (!TryParseEndpoint(endpoint, out var host, out var port))
+            if (!HostPort.TryParseStrict(endpoint, requireValidIpv6: false, out var hostSpan, out var port))
             {
                 skipped++;
                 continue;
             }
+            var host = hostSpan.ToString();
 
             var node = BuildNode(GetString(e, "name"), protocol, host, port, GetString(e, "psk"), allowColonIdentityPsks: false);
             if (node is null)
@@ -512,39 +525,6 @@ public static class SubscriptionService
         return values;
     }
 
-    private static bool TryParseEndpoint(string endpoint, out string host, out int port)
-    {
-        host = "";
-        port = 0;
-        endpoint = endpoint.Trim();
-        if (endpoint.Length == 0)
-            return false;
-
-        string hostPort;
-        if (endpoint.StartsWith('['))
-        {
-            var end = endpoint.IndexOf(']');
-            if (end <= 1)
-                return false;
-            host = endpoint[1..end];
-            var rest = endpoint[(end + 1)..];
-            if (!rest.StartsWith(':'))
-                return false;
-            hostPort = rest[1..];
-        }
-        else
-        {
-            var firstColon = endpoint.IndexOf(':');
-            var lastColon = endpoint.LastIndexOf(':');
-            if (lastColon <= 0 || firstColon != lastColon)
-                return false;
-            host = endpoint[..lastColon];
-            hostPort = endpoint[(lastColon + 1)..];
-        }
-
-        return int.TryParse(hostPort, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port is > 0 and <= 65535;
-    }
-
     private static SubscriptionNode? BuildNode(
         string name, string method, string server, int port, string password, bool allowColonIdentityPsks)
     {
@@ -615,44 +595,54 @@ public static class SubscriptionService
     {
         var cfg = ProfileStore.Load(profileName);
         var addedClients = new List<ClientConfig>();
-        foreach (var node in nodes.Where(n => n.Supported))
-        {
-            var unique = UniqueClientName(cfg, node.Name.Length > 0 ? node.Name : node.Server);
-            var client = CreateClientFromNode(node, unique);
-            cfg.Clients.Add(client);
-            addedClients.Add(client);
-        }
+        var existingNames = CollectClientAndGroupNames(cfg);
 
-        if (addedClients.Count > 0 && createGroup)
+        using (CfgObject.SuppressAnyChanged())
         {
-            var groupName = UniqueGroupName(cfg, "group");
-            var group = new ClientGroupConfig { Name = groupName };
-            foreach (var client in addedClients)
+            foreach (var node in nodes)
             {
-                if (client.EnableTcp)
-                    group.Tcp.Clients.Add(client.Name);
-                if (client.EnableUdp)
-                    group.Udp.Clients.Add(client.Name);
+                if (!node.Supported)
+                    continue;
+                var unique = ReserveUniqueClientName(existingNames, node.Name.Length > 0 ? node.Name : node.Server);
+                var client = CreateClientFromNode(node, unique);
+                cfg.Clients.Add(client);
+                addedClients.Add(client);
             }
-            if (group.Tcp.Clients.Count > 0 || group.Udp.Clients.Count > 0)
+
+            if (addedClients.Count > 0 && createGroup)
             {
-                cfg.ClientGroups.Add(group);
-                if (group.Tcp.Clients.Count > 0)
-                    cfg.Router.DefaultTcpClientName = groupName;
-                if (group.Udp.Clients.Count > 0)
-                    cfg.Router.DefaultUdpClientName = groupName;
+                var groupName = ReserveUniqueGroupName(existingNames, "group");
+                var group = new ClientGroupConfig { Name = groupName };
+                foreach (var client in addedClients)
+                {
+                    if (client.EnableTcp)
+                        group.Tcp.Clients.Add(client.Name);
+                    if (client.EnableUdp)
+                        group.Udp.Clients.Add(client.Name);
+                }
+                if (group.Tcp.Clients.Count > 0 || group.Udp.Clients.Count > 0)
+                {
+                    cfg.ClientGroups.Add(group);
+                    if (group.Tcp.Clients.Count > 0)
+                        cfg.Router.DefaultTcpClientName = groupName;
+                    if (group.Udp.Clients.Count > 0)
+                        cfg.Router.DefaultUdpClientName = groupName;
+                }
             }
-        }
-        else if (addedClients.Count == 1)
-        {
-            if (addedClients[0].EnableTcp)
-                cfg.Router.DefaultTcpClientName = addedClients[0].Name;
-            if (addedClients[0].EnableUdp)
-                cfg.Router.DefaultUdpClientName = addedClients[0].Name;
+            else if (addedClients.Count == 1)
+            {
+                if (addedClients[0].EnableTcp)
+                    cfg.Router.DefaultTcpClientName = addedClients[0].Name;
+                if (addedClients[0].EnableUdp)
+                    cfg.Router.DefaultUdpClientName = addedClients[0].Name;
+            }
         }
 
         ProfileStore.Save(profileName, cfg);
-        return addedClients.Select(c => c.Name).ToList();
+        var names = new List<string>(addedClients.Count);
+        foreach (var c in addedClients)
+            names.Add(c.Name);
+        return names;
     }
 
     private static ClientConfig CreateClientFromNode(SubscriptionNode node, string name)
@@ -689,10 +679,12 @@ public static class SubscriptionService
         cfg.Api.Listeners.Add(new ApiListenerConfig { Network = "tcp", Address = "127.0.0.1:8081" });
         cfg.Dns.Add(new ResolverConfig { Name = "system", Type = "system" });
 
-        var usable = sub.Nodes.Where(n => n.Supported).ToList();
-        foreach (var node in usable)
+        var existingNames = CollectClientAndGroupNames(cfg);
+        foreach (var node in sub.Nodes)
         {
-            var unique = UniqueClientName(cfg, node.Name.Length > 0 ? node.Name : node.Server);
+            if (!node.Supported)
+                continue;
+            var unique = ReserveUniqueClientName(existingNames, node.Name.Length > 0 ? node.Name : node.Server);
             cfg.Clients.Add(CreateClientFromNode(node, unique));
         }
 
@@ -717,7 +709,7 @@ public static class SubscriptionService
         }
         else
         {
-            var group = new ClientGroupConfig { Name = UniqueGroupName(cfg, "group") };
+            var group = new ClientGroupConfig { Name = ReserveUniqueGroupName(existingNames, "group") };
             foreach (var c in cfg.Clients)
             {
                 if (c.EnableTcp)
@@ -740,26 +732,27 @@ public static class SubscriptionService
         return uniqueProfile;
     }
 
-    public static string UniqueClientName(ConfigFile cfg, string baseName)
+    public static string UniqueClientName(ConfigFile cfg, string baseName) =>
+        ReserveUniqueClientName(CollectClientAndGroupNames(cfg), baseName);
+
+    private static string ReserveUniqueClientName(HashSet<string> existing, string baseName)
     {
-        var baseClean = Regex.Replace(baseName.Trim(), @"\s+", " ");
+        var baseClean = WhitespaceRegex().Replace(baseName.Trim(), " ");
         if (baseClean.Length == 0 || string.Equals(baseClean, "reject", StringComparison.OrdinalIgnoreCase))
             baseClean = "node";
-        var existing = CollectClientAndGroupNames(cfg);
         var name = baseClean;
-        for (var i = 2; existing.Contains(name); i++)
+        for (var i = 2; !existing.Add(name); i++)
             name = $"{baseClean} ({i})";
         return name;
     }
 
-    private static string UniqueGroupName(ConfigFile cfg, string baseName)
+    private static string ReserveUniqueGroupName(HashSet<string> existing, string baseName)
     {
         var baseClean = string.IsNullOrWhiteSpace(baseName) || string.Equals(baseName.Trim(), "reject", StringComparison.OrdinalIgnoreCase)
             ? "group"
             : baseName.Trim();
-        var existing = CollectClientAndGroupNames(cfg);
         var name = baseClean;
-        for (var i = 2; existing.Contains(name); i++)
+        for (var i = 2; !existing.Add(name); i++)
             name = $"{baseClean} ({i})";
         return name;
     }

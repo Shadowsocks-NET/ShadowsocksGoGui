@@ -11,7 +11,6 @@ namespace ShadowsocksGoGui.Services;
 public readonly record struct ProtectedFileResult(bool Success, string Text, string Error)
 {
     public static ProtectedFileResult Ok(string text) => new(true, text, "");
-
     public static ProtectedFileResult Fail(string error) => new(false, "", error);
 }
 
@@ -22,8 +21,7 @@ public readonly record struct ProtectedFileResult(bool Success, string Text, str
 /// </summary>
 public static class ProtectedFile
 {
-    private static readonly byte[] Entropy =
-        Encoding.UTF8.GetBytes("ShadowsocksGoGui/subscriptions/v1");
+    private static readonly byte[] Entropy = "ShadowsocksGoGui/subscriptions/v1"u8.ToArray();
 
     public static ProtectedFileResult Protect(string plaintext)
     {
@@ -38,7 +36,7 @@ public static class ProtectedFile
             {
                 Version = 1,
                 Data = Convert.ToBase64String(cipher),
-            }));
+            }, AppJsonContext.Compact.Envelope));
         }
         catch (Exception ex)
         {
@@ -84,7 +82,8 @@ public static class ProtectedFile
         JsonDocument doc;
         try
         {
-            doc = JsonDocument.Parse(text.TrimStart('\uFEFF'));
+            var trimmed = text.StartsWith('\uFEFF') ? text.TrimStart('\uFEFF') : text;
+            doc = JsonDocument.Parse(trimmed);
         }
         catch (JsonException)
         {
@@ -138,7 +137,7 @@ public static class ProtectedFile
     private static byte[] UnprotectWindows(byte[] data) =>
         ProtectedData.Unprotect(data, Entropy, DataProtectionScope.CurrentUser);
 
-    private sealed class Envelope
+    internal sealed class Envelope
     {
         [JsonPropertyName("v")]
         public int Version { get; set; }

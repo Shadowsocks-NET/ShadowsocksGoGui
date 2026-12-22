@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 
 namespace ShadowsocksGoGui.Localization;
@@ -7,12 +9,11 @@ public static class Strings
 {
     private static Tr T(string zh, string en) => new(zh, en);
 
-    public static IReadOnlyDictionary<string, Tr> Ui { get; } = new Dictionary<string, Tr>
+    public static IReadOnlyDictionary<string, Tr> Ui { get; } = new Dictionary<string, Tr>(StringComparer.Ordinal)
     {
         // App shell
         ["app.title"] = T("shadowsocks-go GUI", "shadowsocks-go GUI"),
         ["app.tagline"] = T("shadowsocks-go 的可视化配置与运行面板", "Visual configuration and control panel for shadowsocks-go"),
-        ["app.version"] = T("版本", "Version"),
 
         ["tab.home"] = T("概览", "Home"),
         ["tab.home.desc"] = T("运行状态与流量统计", "Status and traffic"),
@@ -27,7 +28,6 @@ public static class Strings
 
         // Common
         ["ui.add"] = T("添加", "Add"),
-        ["ui.addAll"] = T("全部添加", "Add all"),
         ["ui.remove"] = T("移除", "Remove"),
         ["ui.delete"] = T("删除", "Delete"),
         ["ui.edit"] = T("编辑", "Edit"),
@@ -46,10 +46,8 @@ public static class Strings
         ["ui.open"] = T("打开", "Open"),
         ["ui.openFolder"] = T("打开文件夹", "Open folder"),
         ["ui.sourceUrl"] = T("来源地址", "Source URL"),
-        ["ui.refresh"] = T("刷新", "Refresh"),
         ["ui.reload"] = T("重新加载", "Reload"),
         ["ui.update"] = T("更新", "Update"),
-        ["ui.updateAll"] = T("全部更新", "Update all"),
         ["ui.create"] = T("创建", "Create"),
         ["ui.import"] = T("导入", "Import"),
         ["ui.export"] = T("导出", "Export"),
@@ -58,31 +56,17 @@ public static class Strings
         ["ui.validate"] = T("校验配置", "Validate"),
         ["ui.preview"] = T("预览", "Preview"),
         ["ui.download"] = T("下载", "Download"),
-        ["ui.choose"] = T("选择", "Choose"),
-        ["ui.none"] = T("（无）", "(none)"),
         ["ui.defaultOption"] = T("（使用默认值）", "(use default)"),
         ["ui.advanced"] = T("高级", "Advanced"),
-        ["ui.showAdvanced"] = T("显示高级选项", "Show advanced options"),
-        ["ui.hideAdvanced"] = T("隐藏高级选项", "Hide advanced options"),
         ["ui.error"] = T("错误", "Error"),
         ["ui.warning"] = T("警告", "Warning"),
         ["ui.info"] = T("提示", "Info"),
-        ["ui.success"] = T("完成", "Done"),
         ["ui.loading"] = T("加载中…", "Loading…"),
-        ["ui.search"] = T("搜索", "Search"),
         ["ui.confirm"] = T("确认", "Confirm"),
         ["ui.confirmDeleteTitle"] = T("确认删除", "Confirm deletion"),
-        ["ui.confirmDeleteBody"] = T("此操作无法撤销，是否继续？", "This cannot be undone. Continue?"),
         ["ui.saved"] = T("已保存", "Saved"),
         ["ui.unsaved"] = T("未保存", "Unsaved"),
-        ["ui.auto"] = T("自动", "Auto"),
         ["ui.empty"] = T("（空）", "(empty)"),
-        ["ui.optional"] = T("可选", "Optional"),
-        ["ui.required"] = T("必填", "Required"),
-        ["ui.enabled"] = T("已启用", "Enabled"),
-        ["ui.disabled"] = T("未启用", "Disabled"),
-        ["ui.unknown"] = T("未知", "Unknown"),
-        ["ui.notAvailable"] = T("不可用", "Not available"),
         ["ui.selectProfile"] = T("选择配置文件", "Select a profile"),
         ["ui.noProfiles"] = T("还没有配置文件", "No profiles yet"),
         ["ui.notRunning"] = T("未运行", "Stopped"),
@@ -90,50 +74,28 @@ public static class Strings
         ["ui.starting"] = T("启动中…", "Starting…"),
         ["ui.stopping"] = T("停止中…", "Stopping…"),
         ["ui.switchingProfile"] = T("正在切换配置文件…", "Switching profile…"),
-        ["ui.noApi"] = T("未启用 API", "API disabled"),
         ["ui.kindDomain"] = T("域名集", "Domain set"),
         ["ui.kindPrefix"] = T("前缀集", "Prefix set"),
-        ["ui.minutes"] = T("分钟", "min"),
         ["ui.seconds"] = T("秒", "s"),
-        ["ui.entries"] = T("条", "entries"),
-        ["ui.details"] = T("详情", "Details"),
-        ["ui.more"] = T("更多", "More"),
-        ["ui.notSet"] = T("未设置", "Not set"),
         ["ui.fileFilterJson"] = T("JSON 配置 (*.json)", "JSON configuration (*.json)"),
-        ["ui.fileFilterText"] = T("文本规则 (*.txt)", "Text rules (*.txt)"),
         ["ui.exportTitle"] = T("导出配置文件", "Export profile"),
         ["ui.importTitle"] = T("导入 shadowsocks-go 配置", "Import a shadowsocks-go configuration"),
-        ["ui.setPathHint"] = T("在设置中指定 shadowsocks-go 可执行文件", "Set the shadowsocks-go executable in Settings"),
-        ["ui.languageName"] = T("简体中文", "English"),
         ["ui.generate"] = T("生成", "Generate"),
         ["ui.pskDecoded"] = T("解码后 {0} 字节（期望 {1}）", "Decoded {0} bytes (expected {1})"),
         ["ui.pskInvalid"] = T("不是有效的 base64", "Not valid base64"),
-        ["ui.invalidValue"] = T("格式无效", "Invalid format"),
         ["ui.emptyList"] = T("（列表为空）", "(list is empty)"),
-        ["ui.addValue"] = T("输入后按“添加”", "Type a value, then Add"),
         ["ui.browseFile"] = T("选择文件", "Choose file"),
         ["ui.browseFolder"] = T("选择文件夹", "Choose folder"),
         ["ui.moveUp"] = T("上移", "Move up"),
         ["ui.moveDown"] = T("下移", "Move down"),
         ["ui.removeItem"] = T("移除此项？", "Remove this item?"),
-        ["ui.routesOrder"] = T("路由按从上到下的顺序匹配，第一条命中即生效。", "Routes match top to bottom; the first hit wins."),
-        ["ui.helpTip"] = T("说明", "Help"),
-        ["ui.savedJustNow"] = T("已自动保存", "Auto-saved"),
-        ["ui.profileCount"] = T("{0} 个配置文件", "{0} profiles"),
-        ["ui.ruleSetCount"] = T("{0} 个规则集", "{0} rule sets"),
         ["ui.errorCount"] = T("{0} 个错误", "{0} errors"),
         ["ui.warningCount"] = T("{0} 个警告", "{0} warnings"),
-        ["ui.apiStats"] = T("API 统计", "API stats"),
-        ["ui.apiAvailable"] = T("可从 API 读取", "Readable via API"),
         ["ui.startAnyway"] = T("仍要启动", "Start anyway"),
         ["ui.downloading"] = T("下载中 {0}%", "Downloading {0}%"),
         ["ui.bytesUnit"] = T("字节", "bytes"),
         ["ui.deleted"] = T("已删除", "Deleted"),
-        ["ui.selectAll"] = T("全选", "Select all"),
-        ["ui.done"] = T("完成", "Done"),
-        ["ui.loadingProfile"] = T("正在读取配置…", "Loading profile…"),
-        ["ui.profileBroken"] = T("无法解析此配置文件", "This profile could not be parsed"),
-        ["ui.addToProfile"] = T("添加到配置文件", "Add to profile"),
+        ["ui.restart"] = T("重启", "Restart"),
         ["ui.restartNeeded"] = T("当前正在运行的配置已修改，重启核心后生效。", "The running profile has been modified. Restart the core to apply changes."),
         ["ui.restartCore"] = T("重启核心", "Restart core"),
         ["ui.viewChanges"] = T("查看改动", "View changes"),
@@ -177,8 +139,6 @@ public static class Strings
         ["section.invert"] = T("反转条件", "Invert conditions"),
         ["section.certLists"] = T("证书列表", "Certificate lists"),
         ["section.caPools"] = T("CA 池", "CA pools"),
-        ["section.probe"] = T("连通性探测", "Connectivity probe"),
-        ["section.selection"] = T("客户端选择", "Client selection"),
 
 
         // Home
@@ -193,7 +153,10 @@ public static class Strings
         ["home.clientsCount"] = T("客户端", "Clients"),
         ["home.routesCount"] = T("路由规则", "Routes"),
         ["home.apiListeners"] = T("API 监听器", "API listeners"),
-        ["home.configPath"] = T("配置路径", "Config file"),
+        ["home.localProxies"] = T("本地代理", "Local proxy"),
+        ["home.systemProxyOn"] = T("系统代理已开启", "System proxy active"),
+        ["home.systemProxyOff"] = T("系统代理未开启", "System proxy off"),
+        ["home.clickToCopy"] = T("点击复制", "Click to copy"),
         ["home.traffic"] = T("流量统计", "Traffic"),
         ["home.trafficHint"] = T("统计数据来自 shadowsocks-go 的 REST API（/api/ssm/v1）。", "Counters are read from the shadowsocks-go REST API (/api/ssm/v1)."),
         ["home.noApiHint"] = T("此配置文件未启用 API。请在“配置文件 → REST API”中启用并添加一个监听器，即可实时读取流量。", "This profile has no API enabled. Turn it on under Profiles → REST API and add a listener to read live counters."),
@@ -304,13 +267,11 @@ public static class Strings
         ["watchdog.exhaustedBody"] = T("核心在短时间内多次意外退出，已停止自动重启。请查看首页日志排查原因。", "shadowsocks-go exited unexpectedly multiple times in a row and auto-restart has paused. Check the Home log for details."),
         ["watchdog.crashedTitle"] = T("核心意外退出", "Core exited unexpectedly"),
         ["watchdog.crashedBody"] = T("核心在运行期间意外退出（退出码 {0}）。请查看首页日志了解详情。", "shadowsocks-go exited unexpectedly while running (exit code {0}). Check the Home log for details."),
-        ["home.quickActions"] = T("快捷操作", "Quick actions"),
         ["home.openConfig"] = T("打开配置文件", "Open config file"),
         ["home.checkConfig"] = T("用 -testConf 校验", "Test with -testConf"),
         ["home.coreNotFound"] = T("未找到 shadowsocks-go 可执行文件", "shadowsocks-go executable not found"),
         ["home.coreHint"] = T("在“设置 → 核心程序”中指定路径，或点击“下载最新版”。", "Set the path in Settings → Core, or download the latest release."),
         ["home.apiError"] = T("API 请求失败：{0}", "API request failed: {0}"),
-        ["home.noServers"] = T("此配置文件还没有服务器。", "This profile has no servers yet."),
         ["home.profileNeedsAttention"] = T("配置存在 {0} 个错误", "This profile has {0} errors"),
 
         // Profiles
@@ -322,7 +283,6 @@ public static class Strings
         ["profiles.activate"] = T("启用此配置", "Use this profile"),
         ["profiles.inactiveHint"] = T("正在编辑未启用的配置。保存只写入文件；点击“启用此配置”才会切换当前配置和核心。", "Editing an inactive profile. Saving writes the file only; use \"Use this profile\" to switch the active profile and core."),
         ["profiles.new"] = T("新建配置文件", "New profile"),
-        ["profiles.newTitle"] = T("新建配置文件", "New profile"),
         ["profiles.nameLabel"] = T("名称", "Name"),
         ["profiles.template"] = T("模板", "Template"),
         ["profiles.template.socks5"] = T("SOCKS5 本机代理（直连）", "Local SOCKS5 proxy (direct)"),
@@ -332,7 +292,6 @@ public static class Strings
         ["profiles.template.server"] = T("Shadowsocks 2022 服务器", "Shadowsocks 2022 server"),
         ["profiles.template.server.desc"] = T("在 :20220 监听 SS2022，自动生成 16 字节 PSK，适合快速搭服务端。", "Listens on :20220 with a generated 16-byte PSK."),
         ["profiles.noProfiles"] = T("还没有配置文件。点击“新建配置文件”开始。", "No profiles yet. Create one to get started."),
-        ["profiles.editor"] = T("编辑", "Editor"),
         ["profiles.loadFailed"] = T("无法读取配置：{0}", "Cannot read configuration: {0}"),
         ["profiles.saveFailed"] = T("保存失败：{0}", "Save failed: {0}"),
         ["profiles.savedAt"] = T("已保存 {0}", "Saved {0}"),
@@ -347,7 +306,6 @@ public static class Strings
         ["profiles.syncSets"] = T("同步规则集声明", "Sync rule set declarations"),
         ["profiles.syncSetsDone"] = T("已补齐 {0} 个域名集、{1} 个前缀集", "Added {0} domain sets and {1} prefix sets"),
         ["profiles.validationTitle"] = T("配置校验", "Validation"),
-        ["profiles.reloadDiscard"] = T("放弃修改并重新加载？", "Discard changes and reload?"),
         ["profiles.deleteConfirm"] = T("删除配置文件“{0}”？", "Delete profile \"{0}\"?"),
         ["profiles.deleteFailed"] = T("无法删除配置文件“{0}”。它可能正被其他程序占用，或当前用户没有写入权限。", "Could not delete profile \"{0}\". It may be in use by another program, or you may not have permission."),
         ["profiles.duplicateName"] = T("{0} 副本", "{0} copy"),
@@ -365,15 +323,11 @@ public static class Strings
         ["profiles.sectionApiDesc"] = T("用于运行状态、流量统计与多用户管理的 HTTP API。", "HTTP API for status, traffic counters and multi-user management."),
         ["profiles.sectionCerts"] = T("TLS 证书", "TLS certificates"),
         ["profiles.sectionCertsDesc"] = T("供 HTTPS 代理、API 与 mTLS 使用的证书列表与 CA 池。", "Certificate lists and CA pools for HTTPS proxies, the API and mTLS."),
-        ["profiles.sectionLegacy"] = T("兼容与已弃用项", "Compatibility & deprecated"),
-        ["profiles.sectionLegacyDesc"] = T("这些字段仍被 shadowsocks-go 接受，但会在未来版本移除；建议迁移到新写法。", "Still accepted by shadowsocks-go but scheduled for removal; prefer the new form."),
         ["profiles.sectionStats"] = T("全局统计（已废弃）", "Global stats (obsolete)"),
         ["profiles.statsDesc"] = T("已被 API 取代；仅在旧配置中保留。", "Superseded by the API; kept only for old configs."),
         ["profiles.counts"] = T("{0} 服务器 · {1} 客户端 · {2} 路由", "{0} servers · {1} clients · {2} routes"),
-        ["profiles.overview"] = T("配置文件概览", "Profile overview"),
         ["profiles.invalidBadge"] = T("无法解析", "Unreadable"),
         ["profiles.moreIssues"] = T("另有 {0} 条问题", "{0} more issues"),
-        ["profiles.saveFailedShort"] = T("保存失败", "Save failed"),
 
         // Rule sets
         ["rules.title"] = T("域名与 IP 规则", "Domain & IP rule sets"),
@@ -388,13 +342,11 @@ public static class Strings
         ["rules.redownload"] = T("重新下载", "Re-download"),
         ["rules.newSet"] = T("新建空规则集", "New empty set"),
         ["rules.importSet"] = T("从文件导入", "Import files"),
-        ["rules.editSet"] = T("编辑规则集", "Edit rule set"),
         ["rules.updatedAt"] = T("更新于 {0}", "Updated {0}"),
         ["rules.notDownloaded"] = T("尚未下载", "Not downloaded"),
         ["rules.deleteConfirm"] = T("删除规则集“{0}”？", "Delete rule set \"{0}\"?"),
         ["rules.previewTitle"] = T("预览", "Preview"),
         ["rules.formatHint"] = T("自动模式会识别 shadowsocks-go gob 二进制、v2ray（domain:/full:）与 shadowsocks-go 文本（domain:/suffix:）。", "Auto detects shadowsocks-go gob binary, v2ray (domain:/full:), and shadowsocks-go text (domain:/suffix:)."),
-        ["rules.nameConflict"] = T("同名规则集已存在，将覆盖更新。", "A set with this name exists and will be updated."),
         ["rules.downloading"] = T("正在下载 {0}…", "Downloading {0}…"),
         ["rules.downloadSuccess"] = T("已更新 {0}：{1}", "Updated {0}: {1}"),
         ["rules.downloadFailed"] = T("下载失败：{0}", "Download failed: {0}"),
@@ -410,7 +362,6 @@ public static class Strings
         ["rules.downloadAllDone"] = T("已更新 {0} 项，失败 {1} 项", "Updated {0}, failed {1}"),
         ["rules.presetUsed"] = T("已添加", "Added"),
         ["rules.recommendedBadge"] = T("推荐", "Recommended"),
-        ["rules.selectKind"] = T("规则类型", "Rule kind"),
         ["rules.frameworkTitle"] = T("推荐分流框架", "Recommended routing framework"),
         ["rules.frameworkDesc"] = T("采用 shadowsocks-go 官方 gob 域名集 + private 前缀集 + Country.mmdb：ads 拦截 → private / cn / CN GeoIP 直连 → geolocation-!cn@cn 经 system DNS 校验为 CN IP 则直连 → 其余默认走代理。", "Native shadowsocks-go routing with official gob sets, private CIDR, and Country.mmdb: ads → reject, private/cn/CN GeoIP → direct, geolocation-!cn@cn verified as CN via system DNS → direct, everything else → default proxy."),
         ["rules.downloadPack"] = T("一键下载推荐规则包", "Download recommended pack"),
@@ -441,11 +392,8 @@ public static class Strings
         ["subs.subtitle"] = T("支持 SIP008 JSON 订阅与 Shadowsocks Go 客户端配置。", "Supports SIP008 JSON subscriptions and Shadowsocks Go client configs."),
         ["subs.unsupportedFormat"] = T("仅支持 SIP008 JSON 订阅或 Shadowsocks Go 客户端配置。", "Only SIP008 JSON subscriptions or Shadowsocks Go client configs are supported."),
         ["subs.add"] = T("添加订阅", "Add subscription"),
-        ["subs.edit"] = T("编辑订阅", "Edit subscription"),
         ["subs.update"] = T("更新", "Update"),
         ["subs.updating"] = T("正在更新 {0}…", "Updating {0}…"),
-        ["subs.nodes"] = T("节点", "Nodes"),
-        ["subs.usableNodes"] = T("可用节点", "Usable nodes"),
         ["subs.lastUpdated"] = T("最近更新", "Last updated"),
         ["subs.targetProfile"] = T("目标配置文件", "Target profile"),
         ["subs.addNodes"] = T("添加为客户端", "Add as clients"),
@@ -454,9 +402,9 @@ public static class Strings
         ["subs.nodeName"] = T("名称", "Name"),
         ["subs.method"] = T("加密方式", "Method"),
         ["subs.server"] = T("服务器", "Server"),
-        ["subs.port"] = T("端口", "Port"),
         ["subs.unsupported"] = T("不支持", "Unsupported"),
         ["subs.noNodes"] = T("还没有节点，点击“更新”。", "No nodes yet. Click Update."),
+        ["subs.filterPlaceholder"] = T("筛选节点名称、地址或加密方式…", "Filter nodes by name, server or method…"),
         ["subs.url"] = T("订阅地址", "Subscription URL"),
         ["subs.name"] = T("订阅名称", "Subscription name"),
         ["subs.deleteConfirm"] = T("删除订阅“{0}”？", "Delete subscription \"{0}\"?"),
@@ -467,10 +415,8 @@ public static class Strings
         ["subs.updateSummary"] = T("{0} 个节点，{1} 个适用于 shadowsocks-go", "{0} nodes, {1} usable by shadowsocks-go"),
         ["subs.skippedSuffix"] = T("，跳过 {0} 个不支持的链接", ", {0} unsupported links skipped"),
         ["ui.yes"] = T("可用", "Usable"),
-        ["ui.no"] = T("不支持", "Unsupported"),        ["subs.noSupported"] = T("没有 shadowsocks-go 可用的节点（仅支持 Shadowsocks 2022 / none）。", "No nodes usable by shadowsocks-go (only Shadowsocks 2022 / none are supported)."),
+        ["ui.no"] = T("不支持", "Unsupported"),
         ["subs.noteLegacy"] = T("shadowsocks-go 只实现 Shadowsocks 2022；经典 AEAD 节点无法使用。", "shadowsocks-go implements Shadowsocks 2022 only; legacy AEAD nodes cannot be used."),
-        ["subs.raw"] = T("订阅内容", "Payload"),
-        ["subs.import"] = T("导入订阅", "Import subscription"),
         ["subs.urlPlaceholder"] = T("https://example.com/subscription", "https://example.com/subscription"),
         ["subs.urlHidden"] = T("订阅地址包含访问令牌，默认隐藏。", "The subscription URL contains an access token and is hidden by default."),
         ["subs.urlSecretHint"] = T("这个地址是 bearer token：拿到它就能拉取全部节点。请勿截图或分享。", "This URL is a bearer token: anyone who has it can fetch all nodes. Do not screenshot or share it."),
@@ -491,6 +437,7 @@ public static class Strings
         ["settings.latestVersion"] = T("最新版本", "Latest release"),
         ["settings.autoCheck"] = T("启动时检查核心更新", "Check for core updates on startup"),
         ["settings.autoDownload"] = T("发现更新时自动下载", "Automatically download updates"),
+        ["settings.autoDetect"] = T("自动检测", "Auto-detect"),
         ["settings.checkNow"] = T("立即检查", "Check now"),
         ["settings.downloadCore"] = T("下载最新版", "Download latest"),
         ["settings.upToDate"] = T("已是最新版本", "Already up to date"),
@@ -502,9 +449,6 @@ public static class Strings
         ["settings.language"] = T("界面语言", "Language"),
         ["settings.languageHint"] = T("切换后界面与全部字段帮助会立即改为对应语言。", "Switches the UI and every field help immediately."),
         ["settings.theme"] = T("主题", "Theme"),
-        ["settings.themeSystem"] = T("跟随系统", "System"),
-        ["settings.themeLight"] = T("浅色", "Light"),
-        ["settings.themeDark"] = T("深色", "Dark"),
         ["settings.inlineHelp"] = T("在字段下方显示帮助", "Show help under each field"),
         ["settings.inlineHelpHint"] = T("关闭后帮助仍会显示在问号提示中。", "When off, help is still available as a tooltip."),
         ["settings.runtime"] = T("运行", "Runtime"),
@@ -588,9 +532,7 @@ public static class Strings
         ["settings.openReleases"] = T("打开发布页", "Open releases"),
         ["settings.about"] = T("关于", "About"),
         ["settings.aboutText"] = T("shadowsocks-go GUI 是 shadowsocks-go 的跨平台图形前端。配置结构依据 shadowsocks-go v1.15 的源码注释编写，界面帮助即来源于这些注释。", "shadowsocks-go GUI is a cross-platform front end for shadowsocks-go. The schema and UI help are derived from the v1.15 source comments."),
-        ["settings.repo"] = T("shadowsocks-go 仓库", "shadowsocks-go repository"),
         ["settings.license"] = T("shadowsocks-go 以 AGPL-3.0 许可发布；本 GUI 不包含其源码。", "shadowsocks-go is licensed AGPL-3.0; this GUI does not bundle its source."),
-        ["settings.openData"] = T("打开数据目录", "Open data folder"),
         ["settings.coreSource"] = T("发行包下载自 GitHub Releases（tar.zst），自动解压到数据目录。", "Downloads GitHub release archives (tar.zst) and extracts them into the data folder."),
 
         // Dialogs
@@ -599,18 +541,13 @@ public static class Strings
         ["dialog.namePrompt"] = T("名称", "Name"),
         ["dialog.addSubscription"] = T("添加订阅", "Add subscription"),
         ["dialog.editSubscription"] = T("编辑订阅", "Edit subscription"),
-        ["dialog.editRuleSet"] = T("编辑规则集", "Edit rule set"),
-        ["dialog.source"] = T("来源", "Source"),
         ["dialog.url"] = T("URL", "URL"),
         ["dialog.ruleFormat"] = T("源格式", "Source format"),
-        ["dialog.onlyOne"] = T("请填写所有必填项。", "Please fill in all required fields."),
         ["dialog.nameRequired"] = T("请输入名称。", "Please enter a name."),
         ["dialog.urlRequired"] = T("请输入地址。", "Please enter a URL."),
 
         // Validation
         ["v.ok"] = T("没有发现问题", "No issues found"),
-        ["v.errors"] = T("{0} 个错误", "{0} errors"),
-        ["v.warnings"] = T("{0} 个警告", "{0} warnings"),
         ["v.noServers"] = T("配置中没有任何服务器：shadowsocks-go 将拒绝启动。", "No servers configured: shadowsocks-go refuses to start."),
         ["v.serverNameEmpty"] = T("服务器 #{0} 的名称为空。", "Server #{0} has an empty name."),
         ["v.dupServerName"] = T("服务器名称重复：{0}", "Duplicate server name: {0}"),
@@ -695,9 +632,9 @@ public static class Strings
 
         ["section.legacy"] = T("旧版兼容", "Legacy compatibility"),
         ["section.legacyDesc"] = T("已弃用的单监听字段（listen / enableTCP / enableUDP），仅为兼容旧配置保留；新配置请使用上方的监听器数组。", "Deprecated single-listener fields (listen / enableTCP / enableUDP), kept for old configurations only; use the listener arrays above for new setups."),
-    };
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    public static IReadOnlyDictionary<string, Tr> Fields { get; } = new Dictionary<string, Tr>
+    public static IReadOnlyDictionary<string, Tr> Fields { get; } = new Dictionary<string, Tr>(StringComparer.Ordinal)
     {
         // Labels (shared across types by property name)
         ["l.name"] = T("名称", "Name"),
@@ -939,9 +876,9 @@ public static class Strings
         ["l.udpClientName"] = T("UDP 客户端", "UDP client"),
         ["l.client"] = T("客户端", "Client"),
         ["l.resolver"] = T("解析器", "Resolver"),
-    };
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    public static IReadOnlyDictionary<string, Tr> Help { get; } = new Dictionary<string, Tr>
+    public static IReadOnlyDictionary<string, Tr> Help { get; } = new Dictionary<string, Tr>(StringComparer.Ordinal)
     {
         // Server
         ["h.server.name"] = T("服务器名称，用于日志标识和路由规则中的 fromServers；同一配置内必须唯一。", "Server name used in logs and by route fromServers rules; must be unique."),
@@ -1185,6 +1122,6 @@ public static class Strings
 
         // Legacy / stats
         ["h.stats.enabled"] = T("已废弃的全局统计开关；API 启用时会自动收集统计。", "Obsolete global stats switch; enabling the API collects stats automatically."),
-    };
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 }
 

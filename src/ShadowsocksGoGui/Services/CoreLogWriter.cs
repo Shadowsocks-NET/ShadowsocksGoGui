@@ -32,9 +32,10 @@ public sealed class CoreLogWriter : IDisposable
     private readonly string _directory;
     private readonly int _retentionDays;
     private readonly Func<DateTime> _clock;
-    private readonly object _gate = new();
-    private readonly object _ioGate = new();
+    private readonly Lock _gate = new();
+    private readonly Lock _ioGate = new();
     private readonly Queue<Entry> _pending = new();
+    private readonly List<Entry> _flushBuffer = new(FlushThreshold);
     private readonly Timer _timer;
 
     private StreamWriter? _out;
@@ -50,12 +51,12 @@ public sealed class CoreLogWriter : IDisposable
     {
         _directory = directory;
         _retentionDays = Math.Max(0, retentionDays);
-        _clock = clock ?? (() => DateTime.Now);
+        _clock = clock ?? (static () => DateTime.Now);
 
         Directory.CreateDirectory(_directory);
         AppPaths.RestrictDirectory(_directory);
         DeleteExpired(DateOnly.FromDateTime(_clock()));
-        _timer = new Timer(_ => Flush(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _timer = new Timer(static state => ((CoreLogWriter)state!).Flush(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     public string LogDirectory => _directory;
@@ -112,7 +113,7 @@ public sealed class CoreLogWriter : IDisposable
     {
         lock (_ioGate)
         {
-            Entry[] batch;
+            _flushBuffer.Clear();
             lock (_gate)
             {
                 _timerArmed = false;
@@ -123,13 +124,13 @@ public sealed class CoreLogWriter : IDisposable
                     try { FlushWriters(); } catch (Exception ex) { CloseWriters(); LogErrorOnce(ex); }
                     return;
                 }
-                batch = _pending.ToArray();
-                _pending.Clear();
+                while (_pending.TryDequeue(out var entry))
+                    _flushBuffer.Add(entry);
             }
 
             try
             {
-                foreach (var entry in batch)
+                foreach (var entry in _flushBuffer)
                     Write(entry);
                 FlushWriters();
             }
@@ -137,6 +138,10 @@ public sealed class CoreLogWriter : IDisposable
             {
                 CloseWriters();
                 LogErrorOnce(ex);
+            }
+            finally
+            {
+                _flushBuffer.Clear();
             }
         }
     }
@@ -156,16 +161,16 @@ public sealed class CoreLogWriter : IDisposable
 
         lock (_ioGate)
         {
-            Entry[] batch;
+            _flushBuffer.Clear();
             lock (_gate)
             {
-                batch = _pending.ToArray();
-                _pending.Clear();
+                while (_pending.TryDequeue(out var entry))
+                    _flushBuffer.Add(entry);
             }
 
             try
             {
-                foreach (var entry in batch)
+                foreach (var entry in _flushBuffer)
                     Write(entry);
                 FlushWriters();
             }
@@ -175,6 +180,7 @@ public sealed class CoreLogWriter : IDisposable
             }
             finally
             {
+                _flushBuffer.Clear();
                 CloseWriters();
             }
         }
@@ -197,9 +203,7 @@ public sealed class CoreLogWriter : IDisposable
     private StreamWriter GetOrCreateWriter(DateOnly date, CoreLogStream stream)
     {
         if (stream == CoreLogStream.StdErr)
-        {
             return _err ??= CreateWriter(BuildPath(_directory, date.ToDateTime(TimeOnly.MinValue), CoreLogStream.StdErr));
-        }
         return _out ??= CreateWriter(BuildPath(_directory, date.ToDateTime(TimeOnly.MinValue), CoreLogStream.StdOut));
     }
 
@@ -237,10 +241,9 @@ public sealed class CoreLogWriter : IDisposable
         _openDate = default;
     }
 
-    /// <summary>Deletes day files older than the retention window; 0 keeps everything.</summary>
     private void DeleteExpired(DateOnly today)
     {
-        if (_retentionDays <= 0)
+        if (_retentionDays <= 0 || !Directory.Exists(_directory))
             return;
 
         var cutoff = today.AddDays(-_retentionDays);
@@ -248,7 +251,7 @@ public sealed class CoreLogWriter : IDisposable
         {
             foreach (var file in Directory.EnumerateFiles(_directory, FilePrefix + "*.log"))
             {
-                if (!TryReadDate(Path.GetFileName(file), out var date) || date >= cutoff)
+                if (!TryReadDate(Path.GetFileName(file.AsSpan()), out var date) || date >= cutoff)
                     continue;
                 try { File.Delete(file); } catch { }
             }
@@ -259,14 +262,13 @@ public sealed class CoreLogWriter : IDisposable
         }
     }
 
-    private static bool TryReadDate(string fileName, out DateOnly date)
+    private static bool TryReadDate(ReadOnlySpan<char> fileName, out DateOnly date)
     {
         date = default;
         if (!fileName.StartsWith(FilePrefix, StringComparison.Ordinal) || fileName.Length < FilePrefix.Length + 8)
             return false;
-        var stamp = fileName.AsSpan(FilePrefix.Length, 8);
-        return DateOnly.TryParseExact(
-            stamp, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+        var stamp = fileName.Slice(FilePrefix.Length, 8);
+        return DateOnly.TryParseExact(stamp, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
     }
 
     private void LogErrorOnce(Exception ex)

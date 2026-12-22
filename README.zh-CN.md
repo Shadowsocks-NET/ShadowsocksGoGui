@@ -2,7 +2,7 @@
 
 > **简体中文** | [English](README.md)
 
-一个使用 **.NET 11 + Avalonia UI 12.2.0** 编写的跨平台图形前端，用于管理
+一个使用 **.NET 11 + Avalonia UI 12.2** 编写的跨平台图形前端，用于管理
 [database64128/shadowsocks-go](https://github.com/database64128/shadowsocks-go) v1.15.x 核心。
 
 GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 ss-go 源码。ss-go 的全部配置字段、
@@ -194,8 +194,8 @@ dotnet publish src/ShadowsocksGoGui/ShadowsocksGoGui.csproj `
   -c Release -r win-x64 --self-contained false -o publish/win-x64
 ```
 
-如需自包含便携版（未压缩单文件托管包 + 同目录原生库，不解压到临时目录），可把 `--self-contained false` 改为 `true` 并加上 `-p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:EnableCompressionInSingleFile=false`。
-macOS/Linux 可用对应的 RID，例如 `osx-arm64`、`linux-x64`。
+如需自包含便携版（全裁剪 + ReadyToRun 预编译 + 未压缩单文件托管包 + 同目录原生库，不解压到临时目录），可把 `--self-contained false` 改为 `true` 并加上 `-p:PublishSingleFile=true -p:PublishTrimmed=true -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=false -p:EnableCompressionInSingleFile=false`。
+macOS/Linux 可用对应的 RID，例如 `osx-arm64`、`linux-x64`（跨操作系统交叉发布时省略 `-p:PublishReadyToRun=true`）。
 
 ## 自动发布
 

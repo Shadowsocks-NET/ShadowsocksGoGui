@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using ShadowsocksGoGui.Localization;
 
 namespace ShadowsocksGoGui.Services;
@@ -23,55 +24,63 @@ public sealed record CoreLogEntry(string Text, CoreLogSeverity Severity, CoreLog
 /// <summary>Classifies and filters stamped shadowsocks-go / GUI log lines.</summary>
 public static class CoreLogFilter
 {
+    private static readonly SearchValues<string> ErrorTokens = SearchValues.Create(
+    [
+        "\terror\t", "\tfatal\t", "\tdpanic\t", "\tpanic\t",
+        "\"level\":\"error\"", "\"level\":\"fatal\"", "\"level\":\"dpanic\"", "\"level\":\"panic\"",
+        "\"level\": \"error\"", "\"level\": \"fatal\"", "\"level\": \"dpanic\"", "\"level\": \"panic\"",
+        "level=error", "level=fatal",
+    ], StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> WarnTokens = SearchValues.Create(
+    [
+        "\twarn\t", "\twarning\t",
+        "\"level\":\"warn\"", "\"level\": \"warn\"",
+        "level=warn",
+    ], StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> GuiWarnTokens = SearchValues.Create(
+    [
+        "[gui] stop failed", "[gui] core crashed", "[gui] core exited unexpectedly",
+    ], StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> JsonInfoDebugTokens = SearchValues.Create(
+    [
+        "\"level\":\"info\"", "\"level\":\"debug\"",
+        "\"level\": \"info\"", "\"level\": \"debug\"",
+    ], StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> FallbackInfoDebugTokens = SearchValues.Create(
+    [
+        "\tinfo\t", "\tdebug\t", "level=info", "level=debug",
+    ], StringComparison.OrdinalIgnoreCase);
+
     public static CoreLogSeverity Classify(string line)
     {
         if (string.IsNullOrEmpty(line))
             return CoreLogSeverity.Info;
 
-        if (TryClassifyHeader(line.AsSpan(), out var headerSeverity))
+        var span = line.AsSpan();
+        if (TryClassifyHeader(span, out var headerSeverity))
             return headerSeverity;
 
-        if (ContainsToken(line, "\terror\t") ||
-            ContainsToken(line, "\tfatal\t") ||
-            ContainsToken(line, "\tdpanic\t") ||
-            ContainsToken(line, "\tpanic\t") ||
-            ContainsToken(line, "\"level\":\"error\"") ||
-            ContainsToken(line, "\"level\":\"fatal\"") ||
-            ContainsToken(line, "\"level\":\"dpanic\"") ||
-            ContainsToken(line, "\"level\":\"panic\"") ||
-            ContainsToken(line, "\"level\": \"error\"") ||
-            ContainsToken(line, "\"level\": \"fatal\"") ||
-            ContainsToken(line, "\"level\": \"dpanic\"") ||
-            ContainsToken(line, "\"level\": \"panic\"") ||
-            ContainsToken(line, "level=error") ||
-            ContainsToken(line, "level=fatal"))
+        if (span.ContainsAny(ErrorTokens))
+            return CoreLogSeverity.Error;
+
+        if (span.ContainsAny(WarnTokens))
+            return CoreLogSeverity.Warn;
+
+        if (span.Contains("[core] process exited (code ", StringComparison.OrdinalIgnoreCase) &&
+            !span.Contains("[core] process exited (code 0)", StringComparison.OrdinalIgnoreCase))
         {
             return CoreLogSeverity.Error;
         }
 
-        if (ContainsToken(line, "\twarn\t") ||
-            ContainsToken(line, "\twarning\t") ||
-            ContainsToken(line, "\"level\":\"warn\"") ||
-            ContainsToken(line, "\"level\": \"warn\"") ||
-            ContainsToken(line, "level=warn"))
-        {
+        if (span.ContainsAny(GuiWarnTokens))
             return CoreLogSeverity.Warn;
-        }
 
-        if (ContainsToken(line, "[core] process exited (code ") &&
-            !ContainsToken(line, "[core] process exited (code 0)"))
-        {
-            return CoreLogSeverity.Error;
-        }
-
-        if (ContainsToken(line, "[gui] stop failed") ||
-            ContainsToken(line, "[gui] core crashed") ||
-            ContainsToken(line, "[gui] core exited unexpectedly"))
-        {
-            return CoreLogSeverity.Warn;
-        }
-
-        if (ContainsToken(line, "[gui] ") || ContainsToken(line, "[core] "))
+        if (span.Contains("[gui] ", StringComparison.OrdinalIgnoreCase) ||
+            span.Contains("[core] ", StringComparison.OrdinalIgnoreCase))
             return CoreLogSeverity.Gui;
 
         return CoreLogSeverity.Info;
@@ -87,25 +96,18 @@ public static class CoreLogFilter
         if (string.IsNullOrEmpty(line))
             return false;
 
-        var span = StripGuiClockStamp(line.AsSpan());
+        var full = line.AsSpan();
+        var span = StripGuiClockStamp(full);
         if (span.IsEmpty)
             return false;
 
         if (span[0] == '{')
-        {
-            return ContainsToken(line, "\"level\":\"info\"") ||
-                   ContainsToken(line, "\"level\":\"debug\"") ||
-                   ContainsToken(line, "\"level\": \"info\"") ||
-                   ContainsToken(line, "\"level\": \"debug\"");
-        }
+            return span.ContainsAny(JsonInfoDebugTokens);
 
         if (TryReadCoreLevel(span, out var levelSeverity, out var isInfoOrDebug))
             return isInfoOrDebug && levelSeverity == CoreLogSeverity.Info;
 
-        return ContainsToken(line, "\tinfo\t") ||
-               ContainsToken(line, "\tdebug\t") ||
-               ContainsToken(line, "level=info") ||
-               ContainsToken(line, "level=debug");
+        return span.ContainsAny(FallbackInfoDebugTokens);
     }
 
     public static bool Matches(CoreLogEntry entry, CoreLogFilterMode mode, string? query)
@@ -122,14 +124,14 @@ public static class CoreLogFilter
         if (string.IsNullOrWhiteSpace(query))
             return true;
 
-        var trimmed = query.Trim();
-        if (entry.Text.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+        var trimmed = query.AsSpan().Trim();
+        if (entry.Text.AsSpan().Contains(trimmed, StringComparison.OrdinalIgnoreCase))
             return true;
 
         if (entry.Hint is { } hint)
         {
-            if (Loc.T(hint.TitleKey).Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
-                Loc.T(hint.DetailKey).Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+            if (Loc.T(hint.TitleKey).AsSpan().Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                Loc.T(hint.DetailKey).AsSpan().Contains(trimmed, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -147,7 +149,6 @@ public static class CoreLogFilter
             return false;
         }
 
-        // GUI / wrapper lifecycle lines are handled by their explicit prefixes.
         if (span.StartsWith("[gui] ", StringComparison.OrdinalIgnoreCase) ||
             span.StartsWith("[core] ", StringComparison.OrdinalIgnoreCase))
         {
@@ -155,7 +156,6 @@ public static class CoreLogFilter
             return false;
         }
 
-        // Direct stderr error printed before zap logger initialization in shadowsocks-go main.go.
         if (span.StartsWith("Failed to build logger:", StringComparison.OrdinalIgnoreCase))
         {
             severity = CoreLogSeverity.Error;
@@ -175,14 +175,6 @@ public static class CoreLogFilter
         return false;
     }
 
-    /// <summary>
-    /// Extracts the log level from shadowsocks-go console formats:
-    /// <list type="bullet">
-    /// <item>v1.15.x zap console: <c>2026-08-31T09:36:13.123+0800 WARN message ...</c> (space or tab separated)</item>
-    /// <item>v1.15.x zap console-notime/systemd: <c>WARN message ...</c></item>
-    /// <item>tslog / tint text: <c>Aug 31 09:36:13.123 WRN message ...</c></item>
-    /// </list>
-    /// </summary>
     private static bool TryReadCoreLevel(ReadOnlySpan<char> span, out CoreLogSeverity severity, out bool isInfoOrDebug)
     {
         severity = CoreLogSeverity.Info;
@@ -195,12 +187,9 @@ public static class CoreLogFilter
         if (first.IsEmpty)
             return false;
 
-        // Format without timestamp: "WARN message..."
         if (TryMapLevelToken(first, out severity, out isInfoOrDebug))
             return true;
 
-        // ISO-8601 / RFC3339 timestamp: "2026-08-31T09:36:13.123+0800 WARN ..."
-        // or space-separated date+time: "2026-08-31 09:36:13.123 WARN ..."
         if (LooksLikeDateToken(first))
         {
             var second = ReadToken(ref span);
@@ -215,7 +204,6 @@ public static class CoreLogFilter
             return false;
         }
 
-        // tint StampMilli format: "Aug 31 09:36:13.123 WRN ..."
         if (IsShortMonth(first))
         {
             var day = ReadToken(ref span);
@@ -231,25 +219,21 @@ public static class CoreLogFilter
         return false;
     }
 
-    private static ReadOnlySpan<char> StripGuiClockStamp(ReadOnlySpan<char> span)
-    {
-        if (span.Length >= 9 &&
-            char.IsAsciiDigit(span[0]) && char.IsAsciiDigit(span[1]) &&
-            span[2] == ':' &&
-            char.IsAsciiDigit(span[3]) && char.IsAsciiDigit(span[4]) &&
-            span[5] == ':' &&
-            char.IsAsciiDigit(span[6]) && char.IsAsciiDigit(span[7]) &&
-            span[8] == ' ')
-        {
-            return span.Slice(9);
-        }
-        return span;
-    }
+    private static ReadOnlySpan<char> StripGuiClockStamp(ReadOnlySpan<char> span) =>
+        span.Length >= 9 &&
+        char.IsAsciiDigit(span[0]) && char.IsAsciiDigit(span[1]) &&
+        span[2] == ':' &&
+        char.IsAsciiDigit(span[3]) && char.IsAsciiDigit(span[4]) &&
+        span[5] == ':' &&
+        char.IsAsciiDigit(span[6]) && char.IsAsciiDigit(span[7]) &&
+        span[8] == ' '
+            ? span.Slice(9)
+            : span;
 
     private static ReadOnlySpan<char> TrimLeadingSpaceOrTab(ReadOnlySpan<char> span)
     {
         var i = 0;
-        while (i < span.Length && (span[i] == ' ' || span[i] == '\t'))
+        while (i < span.Length && span[i] is ' ' or '\t')
             i++;
         return span.Slice(i);
     }
@@ -259,9 +243,13 @@ public static class CoreLogFilter
         span = TrimLeadingSpaceOrTab(span);
         if (span.IsEmpty)
             return default;
-        var i = 0;
-        while (i < span.Length && span[i] != ' ' && span[i] != '\t')
-            i++;
+        var i = span.IndexOfAny(' ', '\t');
+        if (i < 0)
+        {
+            var tok = span;
+            span = default;
+            return tok;
+        }
         var token = span.Slice(0, i);
         span = span.Slice(i);
         return token;
@@ -271,7 +259,7 @@ public static class CoreLogFilter
         token.Length >= 10 &&
         char.IsAsciiDigit(token[0]) && char.IsAsciiDigit(token[1]) &&
         char.IsAsciiDigit(token[2]) && char.IsAsciiDigit(token[3]) &&
-        (token[4] == '-' || token[4] == '/');
+        token[4] is '-' or '/';
 
     private static bool LooksLikeClockToken(ReadOnlySpan<char> token) =>
         token.Length >= 8 &&
@@ -286,24 +274,19 @@ public static class CoreLogFilter
         char.IsAsciiDigit(token[0]) &&
         (token.Length == 1 || char.IsAsciiDigit(token[1]));
 
-    private static bool IsShortMonth(ReadOnlySpan<char> token) =>
-        token.Length == 3 &&
-        (token.Equals("Jan", StringComparison.Ordinal) ||
-         token.Equals("Feb", StringComparison.Ordinal) ||
-         token.Equals("Mar", StringComparison.Ordinal) ||
-         token.Equals("Apr", StringComparison.Ordinal) ||
-         token.Equals("May", StringComparison.Ordinal) ||
-         token.Equals("Jun", StringComparison.Ordinal) ||
-         token.Equals("Jul", StringComparison.Ordinal) ||
-         token.Equals("Aug", StringComparison.Ordinal) ||
-         token.Equals("Sep", StringComparison.Ordinal) ||
-         token.Equals("Oct", StringComparison.Ordinal) ||
-         token.Equals("Nov", StringComparison.Ordinal) ||
-         token.Equals("Dec", StringComparison.Ordinal));
+    private static bool IsShortMonth(ReadOnlySpan<char> token) => token is
+        "Jan" or "Feb" or "Mar" or "Apr" or "May" or "Jun" or
+        "Jul" or "Aug" or "Sep" or "Oct" or "Nov" or "Dec";
 
     private static bool TryMapLevelToken(ReadOnlySpan<char> token, out CoreLogSeverity severity, out bool isInfoOrDebug)
     {
         isInfoOrDebug = false;
+        if (token.Length is < 3 or > 7)
+        {
+            severity = CoreLogSeverity.Info;
+            return false;
+        }
+
         if (token.Equals("ERROR", StringComparison.OrdinalIgnoreCase) ||
             token.Equals("ERR", StringComparison.OrdinalIgnoreCase) ||
             token.Equals("FATAL", StringComparison.OrdinalIgnoreCase) ||
@@ -335,7 +318,4 @@ public static class CoreLogFilter
         severity = CoreLogSeverity.Info;
         return false;
     }
-
-    private static bool ContainsToken(string line, string token) =>
-        line.Contains(token, StringComparison.OrdinalIgnoreCase);
 }

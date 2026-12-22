@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,7 @@ public static class SafeHttp
 {
     private const int MaxRedirects = 5;
     private const long DefaultMaxStringBytes = 16L * 1024 * 1024;
+    private const int MaxCachedClients = 12;
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan RouteTimeout = TimeSpan.FromSeconds(20);
 
@@ -29,6 +31,11 @@ public static class SafeHttp
     private static HttpClient GetClientForRoute(Uri? proxyUri)
     {
         var key = proxyUri?.AbsoluteUri ?? "";
+        if (ClientsByRoute.TryGetValue(key, out var existing))
+            return existing;
+        // Keep the route pool bounded if a user repeatedly edits local proxy ports.
+        if (ClientsByRoute.Count >= MaxCachedClients)
+            ClientsByRoute.Clear();
         return ClientsByRoute.GetOrAdd(key, static (_, proxy) => CreateClient(proxy), proxyUri);
     }
 
@@ -58,7 +65,7 @@ public static class SafeHttp
             error = "URL is empty.";
             return false;
         }
-        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var parsed))
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var parsed) || parsed.Host.Length == 0)
         {
             error = "URL is not absolute.";
             return false;
@@ -73,15 +80,18 @@ public static class SafeHttp
     }
 
     public static async Task<string> GetStringAsync(
-        string url, CancellationToken ct = default, long maxBytes = DefaultMaxStringBytes, TimeSpan? timeout = null)
+        string url, CancellationToken ct = default, long maxBytes = DefaultMaxStringBytes, TimeSpan? timeout = null, string? accept = null)
     {
-        using var response = await SendAsync(url, HttpCompletionOption.ResponseHeadersRead, ct, timeout)
+        using var response = await SendAsync(url, HttpCompletionOption.ResponseHeadersRead, ct, timeout, accept)
             .ConfigureAwait(false);
         if (response.Content.Headers.ContentLength is { } contentLength && contentLength > maxBytes)
             throw new InvalidDataException($"Response exceeds the {AtomicFile.FormatByteLimit(maxBytes)} limit.");
 
         await using var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        await using var buffer = new MemoryStream();
+        var initialCap = response.Content.Headers.ContentLength is > 0 and <= 4 * 1024 * 1024
+            ? (int)response.Content.Headers.ContentLength.Value
+            : 4096;
+        await using var buffer = new MemoryStream(initialCap);
         await AtomicFile.CopyAsync(source, buffer, maxBytes, ct).ConfigureAwait(false);
 
         var encoding = ResolveEncoding(response.Content.Headers.ContentType?.CharSet);
@@ -102,12 +112,77 @@ public static class SafeHttp
         }
     }
 
-    private static bool IsRedirect(HttpStatusCode statusCode) =>
+    internal static bool IsRedirect(HttpStatusCode statusCode) =>
         statusCode is HttpStatusCode.MovedPermanently
             or HttpStatusCode.Found
             or HttpStatusCode.SeeOther
             or HttpStatusCode.TemporaryRedirect
             or HttpStatusCode.PermanentRedirect;
+
+    private static Uri ResolveHttpsRedirect(Uri current, HttpResponseMessage response)
+    {
+        var location = response.Headers.Location
+            ?? throw new HttpRequestException("Redirect response has no Location header.");
+        Uri? next;
+        if (location.IsAbsoluteUri)
+        {
+            next = location;
+        }
+        else if (!Uri.TryCreate(current, location, out next))
+        {
+            throw new HttpRequestException("Redirect response has an invalid Location header.");
+        }
+        if (!string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Refusing to follow a redirect from https to a non-HTTPS URL.");
+        return next;
+    }
+
+    /// <summary>
+    /// Follows HTTPS redirects without downloading HTML page bodies, stopping as soon as
+    /// <paramref name="stopWhen"/> returns true or the final non-redirect response arrives.
+    /// </summary>
+    internal static async Task<Uri> ResolveRedirectAsync(
+        string url, Func<Uri, bool> stopWhen, CancellationToken ct = default, TimeSpan? timeout = null)
+    {
+        if (!TryParseHttps(url, out var destination, out var error))
+            throw new InvalidOperationException(error);
+
+        return await ExecuteWithRouteFallbackAsync(
+            destination,
+            timeout ?? DefaultTimeout,
+            ct,
+            async (route, dest, attemptCt) =>
+            {
+                var current = dest;
+                var sender = SendOverrideForTests;
+                var client = sender is null ? GetClientForRoute(route.ProxyUri) : null;
+
+                for (var hop = 0; hop <= MaxRedirects; hop++)
+                {
+                    using var response = sender is not null
+                        ? await sender(route, current, HttpCompletionOption.ResponseHeadersRead, attemptCt).ConfigureAwait(false)
+                        : await client!.GetAsync(current, HttpCompletionOption.ResponseHeadersRead, attemptCt).ConfigureAwait(false);
+
+                    if (IsRedirect(response.StatusCode))
+                    {
+                        current = ResolveHttpsRedirect(current, response);
+                        if (stopWhen(current))
+                            return current;
+                        continue;
+                    }
+
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        try { response.EnsureSuccessStatusCode(); }
+                        catch (HttpRequestException ex) { throw new HttpStatusFailureException(ex); }
+                    }
+
+                    return response.RequestMessage?.RequestUri ?? current;
+                }
+
+                throw new HttpRequestException("Too many redirects.");
+            }).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Sends a GET, following only https redirects and revalidating each hop.
@@ -115,12 +190,25 @@ public static class SafeHttp
     /// <see cref="CoreWebProxy.GetRoutes"/> (<c>core</c> → <c>system</c> → <c>direct</c>).
     /// </summary>
     public static async Task<HttpResponseMessage> SendAsync(
-        string url, HttpCompletionOption completion, CancellationToken ct = default, TimeSpan? timeout = null)
+        string url, HttpCompletionOption completion, CancellationToken ct = default, TimeSpan? timeout = null, string? accept = null)
     {
         if (!TryParseHttps(url, out var destination, out var error))
             throw new InvalidOperationException(error);
 
-        var totalTimeout = timeout ?? DefaultTimeout;
+        return await ExecuteWithRouteFallbackAsync(
+            destination,
+            timeout ?? DefaultTimeout,
+            ct,
+            (route, dest, attemptCt) => SendViaRouteAsync(route, dest, completion, accept, attemptCt))
+            .ConfigureAwait(false);
+    }
+
+    private static async Task<T> ExecuteWithRouteFallbackAsync<T>(
+        Uri destination,
+        TimeSpan totalTimeout,
+        CancellationToken ct,
+        Func<ProxyRoute, Uri, CancellationToken, Task<T>> operation)
+    {
         using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         totalCts.CancelAfter(totalTimeout);
 
@@ -142,8 +230,7 @@ public static class SafeHttp
 
                 try
                 {
-                    return await SendViaRouteAsync(route, destination, completion, attemptCts.Token)
-                        .ConfigureAwait(false);
+                    return await operation(route, destination, attemptCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -169,11 +256,18 @@ public static class SafeHttp
                                             IsRetryableProxyError(ex);
                     if (canRetrySameRoute)
                     {
-                        await Task.Delay(250, totalCts.Token).ConfigureAwait(false);
-                        continue;
+                        try
+                        {
+                            await Task.Delay(250, totalCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                        {
+                            // Total timeout elapsed during retry backoff; report timeout cleanly below.
+                        }
                     }
 
-                    var reason = ex is TaskCanceledException ? "timed out" : RootMessage(ex);
+                    var reason = ex is OperationCanceledException ? "timed out" : RootMessage(ex);
                     failures.Add($"{route.Name}: {reason}");
                     break;
                 }
@@ -190,7 +284,7 @@ public static class SafeHttp
     }
 
     private static async Task<HttpResponseMessage> SendViaRouteAsync(
-        ProxyRoute route, Uri destination, HttpCompletionOption completion, CancellationToken ct)
+        ProxyRoute route, Uri destination, HttpCompletionOption completion, string? accept, CancellationToken ct)
     {
         var uri = destination;
         var sender = SendOverrideForTests;
@@ -198,9 +292,21 @@ public static class SafeHttp
 
         for (var hop = 0; hop <= MaxRedirects; hop++)
         {
-            var response = sender is not null
-                ? await sender(route, uri, completion, ct).ConfigureAwait(false)
-                : await client!.GetAsync(uri, completion, ct).ConfigureAwait(false);
+            HttpResponseMessage response;
+            if (sender is not null)
+            {
+                response = await sender(route, uri, completion, ct).ConfigureAwait(false);
+            }
+            else if (string.IsNullOrEmpty(accept))
+            {
+                response = await client!.GetAsync(uri, completion, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
+                response = await client!.SendAsync(req, completion, ct).ConfigureAwait(false);
+            }
 
             if (!IsRedirect(response.StatusCode))
             {
@@ -222,24 +328,14 @@ public static class SafeHttp
                 return response;
             }
 
-            var location = response.Headers.Location;
-            response.Dispose();
-            if (location is null)
-                throw new HttpRequestException("Redirect response has no Location header.");
-
-            Uri? next;
-            if (location.IsAbsoluteUri)
+            try
             {
-                next = location;
+                uri = ResolveHttpsRedirect(uri, response);
             }
-            else if (!Uri.TryCreate(uri, location, out next))
+            finally
             {
-                throw new HttpRequestException("Redirect response has an invalid Location header.");
+                response.Dispose();
             }
-            if (!string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException(
-                    "Refusing to follow a redirect from https to a non-HTTPS URL.");
-            uri = next;
         }
 
         throw new HttpRequestException("Too many redirects.");
@@ -254,12 +350,10 @@ public static class SafeHttp
         _ => false,
     };
 
-    private static string RootMessage(Exception ex)
+    internal static string RootMessage(Exception ex)
     {
-        var cur = ex;
-        while (cur.InnerException is not null)
-            cur = cur.InnerException;
-        return string.IsNullOrWhiteSpace(cur.Message) ? cur.GetType().Name : cur.Message.Trim();
+        var root = ex.GetBaseException();
+        return string.IsNullOrWhiteSpace(root.Message) ? root.GetType().Name : root.Message.Trim();
     }
 
     private sealed class HttpStatusFailureException(HttpRequestException inner) : Exception

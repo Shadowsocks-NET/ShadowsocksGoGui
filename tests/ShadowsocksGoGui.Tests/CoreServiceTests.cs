@@ -202,6 +202,43 @@ public class CoreServiceTests
         Assert.True(proxyDisabled >= 1);
     }
 
+    [Fact]
+    public async Task ProcessLifecycle_ImmediateCrashReturnsPromptlyWithoutWaitingFullProbeDelay()
+    {
+        using var core = new CoreService(_ => { });
+        var sw = Stopwatch.StartNew();
+
+        var result = await core.StartProcessAsync(
+            CreateExitStartInfo(3),
+            null,
+            TimeSpan.FromSeconds(5));
+        sw.Stop();
+
+        Assert.False(result.Success);
+        Assert.False(core.IsRunning);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Expected prompt exit detection, took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public async Task CopyAndHashSha256Async_ComputesExactDigestAndEnforcesLimit()
+    {
+        var payload = Encoding.UTF8.GetBytes("single-pass-streaming-sha256-verification");
+        var expectedHex = Convert.ToHexStringLower(SHA256.HashData(payload));
+
+        await using var source = new MemoryStream(payload);
+        await using var target = new MemoryStream();
+        var (copied, actualHex) = await AtomicFile.CopyAndHashSha256Async(source, target, maxBytes: 1024, totalBytes: payload.Length, progress: null);
+
+        Assert.Equal(payload.Length, copied);
+        Assert.Equal(expectedHex, actualHex);
+        Assert.Equal(payload, target.ToArray());
+
+        await using var overSource = new MemoryStream(new byte[64]);
+        await using var overTarget = new MemoryStream();
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            AtomicFile.CopyAndHashSha256Async(overSource, overTarget, maxBytes: 32, totalBytes: 64, progress: null));
+    }
+
     private static ProcessStartInfo CreateSleepStartInfo()
     {
         if (OperatingSystem.IsWindows())

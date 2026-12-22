@@ -2,18 +2,17 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
-using System.IO;
+using System.Globalization;
 using System.Linq;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
-using Avalonia.Layout;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using ShadowsocksGoGui.Localization;
@@ -29,6 +28,8 @@ public sealed class HomePage : UserControl, IDisposable
     private readonly TextBlock _status = UiKit.Text("", null, size: 12);
     private readonly Button _start;
     private readonly Button _stop;
+    private readonly Button _quickRestart;
+    private readonly Button _copyLogsButton;
     private readonly Border _restartBanner;
     private readonly TextBlock _restartSummary;
     private readonly Button _restartButton;
@@ -44,17 +45,9 @@ public sealed class HomePage : UserControl, IDisposable
     private readonly ComboBox _logLevelFilter = new() { Width = 140, Classes = { "field" } };
     private readonly CheckBox _logAutoScroll = new() { Content = Loc.T("home.logAutoScroll"), IsChecked = true };
     private readonly TextBlock _logCountBadge = UiKit.Text("", "caption");
-    private readonly ObservableCollection<CoreLogEntry> _visibleLogs = new();
-    private readonly List<CoreLogEntry> _allLogs = new();
+    private readonly ObservableCollection<CoreLogEntry> _visibleLogs = [];
+    private readonly Queue<CoreLogEntry> _allLogs = new(MaxLogEntries + 16);
     private readonly Dictionary<string, int> _hintCounts = new(StringComparer.Ordinal);
-    private readonly IBrush _hintWarnBg;
-    private readonly IBrush _hintWarnBorder;
-    private readonly IBrush _hintWarnTitleBrush;
-    private readonly IBrush _hintWarnDetailBrush;
-    private readonly IBrush _hintErrBg;
-    private readonly IBrush _hintErrBorder;
-    private readonly IBrush _hintErrTitleBrush;
-    private readonly IBrush _hintErrDetailBrush;
     private CoreLogHintMatch? _activeBannerHint;
     private string? _dismissedHintId;
     private readonly TextBlock _lastUpdate = UiKit.Text("", "caption");
@@ -66,6 +59,8 @@ public sealed class HomePage : UserControl, IDisposable
     private readonly ConcurrentQueue<string> _pendingLogs = new();
     private const int MaxLogEntries = 2000;
 
+    private int _logFlushScheduled;
+    private bool _isActive = true;
     private bool _updating;
     private bool _switching;
     private bool _starting;
@@ -81,6 +76,8 @@ public sealed class HomePage : UserControl, IDisposable
         _start = UiKit.Button("home.start", () => _ = StartAsync(), "primary");
         _stop = UiKit.Button("home.stop", () => _ = StopAsync(), "ghost");
         _stop.IsEnabled = false;
+        _quickRestart = UiKit.Button("ui.restart", () => _ = RestartCoreAsync(), "ghost");
+        _quickRestart.IsEnabled = false;
         _profileCombo.PlaceholderText = Loc.T("ui.selectProfile");
 
         _restartButton = UiKit.Button("ui.restartCore", () => _ = RestartCoreAsync(), "primary");
@@ -88,9 +85,9 @@ public sealed class HomePage : UserControl, IDisposable
         var restartGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var restartText = UiKit.Text(Loc.T("ui.restartNeeded"), null, size: 12.5, wrap: true);
         restartText.FontWeight = FontWeight.SemiBold;
-        restartText.Foreground = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FCD34D") : Color.Parse("#92400E"));
+        restartText.Foreground = UiKit.WarnBannerTitleBrush;
         _restartSummary = UiKit.Text("", "caption", wrap: true);
-        _restartSummary.Foreground = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FDE68A") : Color.Parse("#78350F"));
+        _restartSummary.Foreground = UiKit.WarnBannerDetailBrush;
         _restartSummary.IsVisible = false;
         var restartInfo = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         restartInfo.Children.Add(restartText);
@@ -114,29 +111,20 @@ public sealed class HomePage : UserControl, IDisposable
             Padding = new Thickness(14, 10),
             Margin = new Thickness(0, 0, 0, 12),
             CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#3B2F12") : Color.Parse("#FEF3C7")),
-            BorderBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#B45309") : Color.Parse("#F59E0B")),
+            Background = UiKit.WarnBannerBgBrush,
+            BorderBrush = UiKit.WarnBannerBorderBrush,
             BorderThickness = new Thickness(1),
             IsVisible = false,
         };
 
-        var monoFont = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace");
-        var errBrush = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#DC2626"));
-        var warnBrush = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#FBBF24" : "#D97706"));
-        var guiBrush = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#60A5FA" : "#2563EB"));
-        var infoBrush = new SolidColorBrush(UiKit.TextColor);
-        var inlineHintInfoBrush = new SolidColorBrush(UiKit.SecondaryColor);
-        var inlineHintWarnBrush = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#FDE68A" : "#92400E"));
-        var inlineHintErrBrush = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#FCA5A5" : "#991B1B"));
-
-        _hintWarnBg = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#3B2F12") : Color.Parse("#FEF3C7"));
-        _hintWarnBorder = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#B45309") : Color.Parse("#F59E0B"));
-        _hintWarnTitleBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FCD34D") : Color.Parse("#92400E"));
-        _hintWarnDetailBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FDE68A") : Color.Parse("#78350F"));
-        _hintErrBg = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#3B1619") : Color.Parse("#FEE2E2"));
-        _hintErrBorder = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#B91C1C") : Color.Parse("#EF4444"));
-        _hintErrTitleBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FCA5A5") : Color.Parse("#991B1B"));
-        _hintErrDetailBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FECACA") : Color.Parse("#7F1D1D"));
+        var monoFont = UiKit.MonoFont;
+        var errBrush = UiKit.DangerBrush;
+        var warnBrush = UiKit.WarningBrush;
+        var guiBrush = UiKit.GuiLogBrush;
+        var infoBrush = UiKit.TextBrush;
+        var inlineHintInfoBrush = UiKit.SecondaryBrush;
+        var inlineHintWarnBrush = UiKit.WarnBannerTitleBrush;
+        var inlineHintErrBrush = UiKit.ErrBannerTitleBrush;
 
         _logHintTitle = UiKit.Text("", null, size: 12, wrap: true);
         _logHintTitle.FontWeight = FontWeight.SemiBold;
@@ -172,8 +160,8 @@ public sealed class HomePage : UserControl, IDisposable
         {
             ItemsSource = _visibleLogs,
             Height = 260,
-            Background = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#12151B") : Color.Parse("#F9FAFB")),
-            BorderBrush = new SolidColorBrush(UiKit.BorderColor),
+            Background = UiKit.LogBgBrush,
+            BorderBrush = UiKit.BorderBrush,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(4),
@@ -223,6 +211,24 @@ public sealed class HomePage : UserControl, IDisposable
         };
 
         _logFilterBox.PlaceholderText = Loc.T("home.logFilterPlaceholder");
+        _logFilterBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && !string.IsNullOrEmpty(_logFilterBox.Text))
+            {
+                _logFilterBox.Text = "";
+                e.Handled = true;
+            }
+        };
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.F && (e.KeyModifiers & KeyModifiers.Control) != 0)
+            {
+                _logFilterBox.Focus();
+                _logFilterBox.SelectAll();
+                e.Handled = true;
+            }
+        };
+
         _logLevelFilter.Items.Add(new ComboBoxItem { Content = Loc.T("home.logLevelAll"), Tag = CoreLogFilterMode.All });
         _logLevelFilter.Items.Add(new ComboBoxItem { Content = Loc.T("home.logLevelWarn"), Tag = CoreLogFilterMode.WarnAndError });
         _logLevelFilter.Items.Add(new ComboBoxItem { Content = Loc.T("home.logLevelError"), Tag = CoreLogFilterMode.ErrorOnly });
@@ -231,17 +237,14 @@ public sealed class HomePage : UserControl, IDisposable
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Clamp(AppHost.Settings.StatsRefreshSeconds, 1, 300)) };
         _timer.Tick += (_, _) =>
         {
-            if (!_disposed && _autoRefresh.IsChecked == true)
+            if (!_disposed && _isActive && _autoRefresh.IsChecked == true)
                 _ = RefreshStatsAsync(clear: false);
         };
         _autoRefresh.IsCheckedChanged += (_, _) =>
         {
             if (_disposed)
                 return;
-            if (_autoRefresh.IsChecked == true && AppHost.Core.IsRunning)
-                _timer.Start();
-            else
-                _timer.Stop();
+            SyncStatsTimer();
         };
 
         _logFlushTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
@@ -289,7 +292,7 @@ public sealed class HomePage : UserControl, IDisposable
             await SwitchProfileAsync(name);
         };
 
-        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,*") };
+        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,Auto,*") };
         var profileLabel = UiKit.Key("home.profile", "fieldLabel");
         profileLabel.Margin = new Thickness(0, 0, 8, 0);
         Grid.SetColumn(profileLabel, 0);
@@ -298,13 +301,16 @@ public sealed class HomePage : UserControl, IDisposable
         Grid.SetColumn(_start, 2);
         _stop.Margin = new Thickness(8, 0, 0, 0);
         Grid.SetColumn(_stop, 3);
+        _quickRestart.Margin = new Thickness(8, 0, 0, 0);
+        Grid.SetColumn(_quickRestart, 4);
         var statusHost = new StackPanel { Spacing = 2, Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         statusHost.Children.Add(_status);
-        Grid.SetColumn(statusHost, 4);
+        Grid.SetColumn(statusHost, 5);
         top.Children.Add(profileLabel);
         top.Children.Add(_profileCombo);
         top.Children.Add(_start);
         top.Children.Add(_stop);
+        top.Children.Add(_quickRestart);
         top.Children.Add(statusHost);
 
         var overviewCard = UiKit.Card(UiKit.Stack(0,
@@ -346,7 +352,8 @@ public sealed class HomePage : UserControl, IDisposable
             ResetLogHintBanner();
             UpdateLogCountBadge();
         }, "link")));
-        logHeader.Children.Add(Pad(UiKit.Button("home.copyLogs", () => _ = CopyLogsAsync(), "link")));
+        _copyLogsButton = UiKit.Button("home.copyLogs", () => _ = CopyLogsAsync(), "link");
+        logHeader.Children.Add(Pad(_copyLogsButton));
         logHeader.Children.Add(Pad(UiKit.Button("home.openLogs", () => AppHost.OpenInExplorer(AppPaths.LogsDir), "link")));
         logHeader.Children.Add(Pad(UiKit.Button("home.openCoreLogs", () => AppHost.OpenInExplorer(AppPaths.CoreLogsDir), "link")));
 
@@ -387,17 +394,35 @@ public sealed class HomePage : UserControl, IDisposable
         foreach (var line in AppHost.Core.LogSnapshot())
         {
             var entry = CreateLogEntry(line);
-            _allLogs.Add(entry);
+            _allLogs.Enqueue(entry);
+            while (_allLogs.Count > MaxLogEntries)
+                _allLogs.Dequeue();
             RecordHintForBanner(line, entry.Hint);
         }
-        if (_allLogs.Count > MaxLogEntries)
-            _allLogs.RemoveRange(0, _allLogs.Count - MaxLogEntries);
         UpdateLogHintBanner();
         RebuildVisibleLogs();
         BuildProfileCombo();
         BuildOverview();
         UpdateRunState();
         BuildTraffic();
+    }
+
+    public void SetActive(bool active)
+    {
+        if (_disposed || _isActive == active)
+            return;
+        _isActive = active;
+        SyncStatsTimer();
+        if (active && AppHost.Core.IsRunning)
+            _ = RefreshStatsAsync(clear: false);
+    }
+
+    private void SyncStatsTimer()
+    {
+        if (_isActive && AppHost.Core.IsRunning && _autoRefresh.IsChecked == true)
+            _timer.Start();
+        else
+            _timer.Stop();
     }
 
     private Window? Window => TopLevel.GetTopLevel(this) as Window;
@@ -437,25 +462,69 @@ public sealed class HomePage : UserControl, IDisposable
 
         var grid = new WrapPanel();
         grid.Children.Add(UiKit.KV(Loc.T("home.profile"), AppHost.CurrentProfileName));
-        grid.Children.Add(UiKit.KV(Loc.T("home.serversCount"), cfg.Servers.Count.ToString()));
-        grid.Children.Add(UiKit.KV(Loc.T("home.clientsCount"), (cfg.Clients.Count + cfg.ClientGroups.Count).ToString()));
-        grid.Children.Add(UiKit.KV(Loc.T("home.routesCount"), cfg.Router.Routes.Count.ToString()));
-        grid.Children.Add(UiKit.KV(Loc.T("home.apiListeners"), cfg.Api.Listeners.Count.ToString()));
+        grid.Children.Add(UiKit.KV(Loc.T("home.serversCount"), cfg.Servers.Count.ToString(CultureInfo.InvariantCulture)));
+        grid.Children.Add(UiKit.KV(Loc.T("home.clientsCount"), (cfg.Clients.Count + cfg.ClientGroups.Count).ToString(CultureInfo.InvariantCulture)));
+        grid.Children.Add(UiKit.KV(Loc.T("home.routesCount"), cfg.Router.Routes.Count.ToString(CultureInfo.InvariantCulture)));
+        grid.Children.Add(UiKit.KV(Loc.T("home.apiListeners"), cfg.Api.Listeners.Count.ToString(CultureInfo.InvariantCulture)));
         _overviewHost.Children.Add(grid);
+
+        var endpoints = CollectLocalProxies(cfg);
+        if (endpoints.Count > 0 || SystemProxyService.IsSupported)
+        {
+            var proxyRow = new WrapPanel { Orientation = Orientation.Horizontal };
+            if (endpoints.Count > 0)
+            {
+                var label = UiKit.Text(Loc.T("home.localProxies") + ":", "caption");
+                label.Margin = new Thickness(0, 4, 8, 4);
+                proxyRow.Children.Add(label);
+                foreach (var (proto, address) in endpoints)
+                {
+                    var chipLabel = UiKit.Text($"{proto} {address}", "mono", size: 11.5);
+                    var chip = new Border { Child = chipLabel, Margin = new Thickness(0, 2, 6, 2), Cursor = UiKit.HandCursor };
+                    chip.Classes.Add("chip");
+                    UiKit.SetTip(chip, Loc.T("home.clickToCopy"));
+                    var capturedAddress = address;
+                    var capturedDefault = $"{proto} {address}";
+                    chip.PointerPressed += async (_, _) =>
+                    {
+                        if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard)
+                            return;
+                        await clipboard.SetTextAsync(capturedAddress);
+                        if (_disposed)
+                            return;
+                        chipLabel.Text = $"{capturedDefault} · {Loc.T("ui.copied")}";
+                        await Task.Delay(1200);
+                        if (!_disposed)
+                            chipLabel.Text = capturedDefault;
+                    };
+                    proxyRow.Children.Add(chip);
+                }
+            }
+            if (SystemProxyService.IsSupported && AppHost.Settings.SyncSystemProxy)
+            {
+                var active = SystemProxyService.IsActive;
+                var sysBadge = UiKit.Badge(
+                    Loc.T(active ? "home.systemProxyOn" : "home.systemProxyOff"),
+                    active ? UiKit.SuccessSolidBrush : UiKit.SecondaryBrush);
+                sysBadge.Margin = new Thickness(4, 4, 0, 4);
+                proxyRow.Children.Add(sysBadge);
+            }
+            _overviewHost.Children.Add(proxyRow);
+        }
 
         var issues = ConfigValidator.Validate(cfg, AppHost.CoreDirectory);
         var errors = issues.Count(i => i.Severity == IssueSeverity.Error);
         if (errors == 0)
         {
-            _overviewHost.Children.Add(UiKit.Badge(Loc.T("v.ok"), "#16A34A"));
+            _overviewHost.Children.Add(UiKit.Badge(Loc.T("v.ok"), UiKit.SuccessSolidBrush));
         }
         else
         {
-            _overviewHost.Children.Add(UiKit.Badge(Loc.F("home.profileNeedsAttention", errors), "#DC2626"));
+            _overviewHost.Children.Add(UiKit.Badge(Loc.F("home.profileNeedsAttention", errors), UiKit.DangerSolidBrush));
             foreach (var issue in issues.Where(i => i.Severity == IssueSeverity.Error).Take(3))
             {
                 var line = UiKit.Text("• " + issue.Message, "caption", wrap: true);
-                line.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+                line.Foreground = UiKit.DangerSolidBrush;
                 _overviewHost.Children.Add(line);
             }
         }
@@ -470,7 +539,7 @@ public sealed class HomePage : UserControl, IDisposable
         if (corePath.Length == 0)
         {
             var missing = UiKit.Text(Loc.T("home.coreNotFound") + " — " + Loc.T("home.coreHint"), "caption", wrap: true);
-            missing.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+            missing.Foreground = UiKit.WarningSolidBrush;
             _overviewHost.Children.Add(missing);
         }
 
@@ -478,6 +547,51 @@ public sealed class HomePage : UserControl, IDisposable
         actions.Children.Add(Pad(UiKit.Button("home.openConfig", () => OpenConfig(), "link")));
         actions.Children.Add(Pad(UiKit.Button("home.checkConfig", () => _ = TestConfigAsync(), "link")));
         _overviewHost.Children.Add(actions);
+    }
+
+    private static List<(string Proto, string Address)> CollectLocalProxies(ConfigFile cfg)
+    {
+        var list = new List<(string, string)>(4);
+        foreach (var s in cfg.Servers)
+        {
+            var proto = s.Protocol switch
+            {
+                var p when Protocols.IsSocks5(p) => "SOCKS5",
+                var p when Protocols.IsHttp(p) => "HTTP",
+                _ => null,
+            };
+            if (proto is null)
+                continue;
+
+            var added = false;
+            foreach (var tcp in s.TcpListeners)
+            {
+                if (TryFormatDisplayAddress(tcp.Address, out var addr))
+                {
+                    list.Add((proto, addr));
+                    added = true;
+                }
+            }
+            if (!added && s.EnableTcp && TryFormatDisplayAddress(s.Listen, out var legacyAddr))
+                list.Add((proto, legacyAddr));
+        }
+        return list;
+    }
+
+    private static bool TryFormatDisplayAddress(string? raw, out string formatted)
+    {
+        formatted = "";
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+        HostPort.Split(raw, out var host, out var port);
+        if (port.IsEmpty)
+            return false;
+        if (HostPort.IsWildcardHost(host))
+            host = "127.0.0.1";
+        formatted = host.Contains(':') && host[0] != '['
+            ? $"[{host}]:{port}"
+            : $"{host}:{port}";
+        return true;
     }
 
     private static Control Pad(Control c)
@@ -500,8 +614,10 @@ public sealed class HomePage : UserControl, IDisposable
     private void OnCoreStateChanged(object? sender, EventArgs e) =>
         Dispatcher.UIThread.Post(() =>
         {
-            if (!_disposed)
-                UpdateRunState();
+            if (_disposed)
+                return;
+            UpdateRunState();
+            BuildOverview();
         });
 
     private void UpdateRunState()
@@ -512,6 +628,7 @@ public sealed class HomePage : UserControl, IDisposable
         var busy = _switching || _starting || _stopping || _restarting;
         _start.IsEnabled = !busy && !running && AppHost.CurrentProfileName is { Length: > 0 };
         _stop.IsEnabled = !busy && running;
+        _quickRestart.IsEnabled = !busy && running;
         _profileCombo.IsEnabled = !busy;
         var showRestart = running && AppHost.ActiveProfileModifiedWhileRunning;
         _restartBanner.IsVisible = showRestart;
@@ -529,44 +646,37 @@ public sealed class HomePage : UserControl, IDisposable
         if (_switching)
         {
             _status.Text = Loc.T("ui.switchingProfile");
-            _status.Foreground = new SolidColorBrush(Color.Parse("#6B7280"));
+            _status.Foreground = UiKit.SecondaryBrush;
         }
         else if (_restarting)
         {
             _status.Text = Loc.T("ui.restarting");
-            _status.Foreground = new SolidColorBrush(Color.Parse("#6B7280"));
+            _status.Foreground = UiKit.SecondaryBrush;
         }
         else if (_starting)
         {
             _status.Text = Loc.T("ui.starting");
-            _status.Foreground = new SolidColorBrush(Color.Parse("#6B7280"));
+            _status.Foreground = UiKit.SecondaryBrush;
         }
         else if (_stopping)
         {
             _status.Text = Loc.T("ui.stopping");
-            _status.Foreground = new SolidColorBrush(Color.Parse("#6B7280"));
+            _status.Foreground = UiKit.SecondaryBrush;
         }
         else
         {
             _status.Text = running
                 ? $"{Loc.T("ui.running")} · {Loc.T("home.pid")} {AppHost.Core.ProcessId}"
                 : Loc.T("ui.notRunning");
-            _status.Foreground = new SolidColorBrush(Color.Parse(running ? "#16A34A" : "#6B7280"));
+            _status.Foreground = running ? UiKit.SuccessSolidBrush : UiKit.SecondaryBrush;
         }
-        if (running && _autoRefresh.IsChecked == true)
-        {
-            _timer.Start();
-        }
-        else
-        {
-            _timer.Stop();
-        }
+        SyncStatsTimer();
     }
 
     private void SetStatus(string message, bool error = false)
     {
         _status.Text = message;
-        _status.Foreground = new SolidColorBrush(Color.Parse(error ? "#DC2626" : "#6B7280"));
+        _status.Foreground = error ? UiKit.DangerSolidBrush : UiKit.SecondaryBrush;
     }
 
     private async Task ShowConfigDiffAsync()
@@ -697,19 +807,8 @@ public sealed class HomePage : UserControl, IDisposable
         if (AppHost.CurrentProfileName is null)
             return;
         var path = ProfileStore.PathFor(AppHost.CurrentProfileName);
-        try
-        {
-            if (OperatingSystem.IsWindows())
-                Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = true });
-            else if (OperatingSystem.IsMacOS())
-                Process.Start("open", $"\"{path}\"");
-            else
-                Process.Start("xdg-open", $"\"{path}\"");
-        }
-        catch (Exception ex)
-        {
-            _status.Text = ex.Message;
-        }
+        if (!AppHost.TryOpenTextFile(path, out var error) && error.Length > 0)
+            SetStatus(error, true);
     }
 
     private async Task TestConfigAsync()
@@ -765,7 +864,7 @@ public sealed class HomePage : UserControl, IDisposable
         if (StatsApiClient.GetBaseUrl(cfg.Api) is null)
         {
             var hint = UiKit.Text(Loc.T("home.noApiHint"), "caption", wrap: true);
-            hint.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+            hint.Foreground = UiKit.WarningSolidBrush;
             _trafficHost.Children.Add(hint);
             return;
         }
@@ -843,12 +942,12 @@ public sealed class HomePage : UserControl, IDisposable
             {
                 _trafficHost.Children.Clear();
                 _apiError.Text = Loc.F("home.apiError", result.Error);
-                _apiError.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+                _apiError.Foreground = UiKit.DangerSolidBrush;
                 return;
             }
             _apiError.Text = "";
             RenderStats(result.Value);
-            _lastUpdate.Text = Loc.F("home.lastUpdate") + " " + DateTime.Now.ToString("HH:mm:ss");
+            _lastUpdate.Text = Loc.T("home.lastUpdate") + " " + DateTime.Now.ToString("HH:mm:ss");
         }
         catch (OperationCanceledException)
         {
@@ -872,9 +971,9 @@ public sealed class HomePage : UserControl, IDisposable
     {
         _trafficHost.Children.Clear();
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*") };
-        AddStat(grid, 0, "home.downlink", StatsApiClient.FormatBytes(stats.DownlinkBytes), Color.Parse("#2563EB"));
-        AddStat(grid, 1, "home.uplink", StatsApiClient.FormatBytes(stats.UplinkBytes), Color.Parse("#16A34A"));
-        AddStat(grid, 2, "home.totalTraffic", StatsApiClient.FormatBytes(stats.TotalBytes), UiKit.TextColor);
+        AddStat(grid, 0, "home.downlink", StatsApiClient.FormatBytes(stats.DownlinkBytes), UiKit.AccentBrush);
+        AddStat(grid, 1, "home.uplink", StatsApiClient.FormatBytes(stats.UplinkBytes), UiKit.SuccessSolidBrush);
+        AddStat(grid, 2, "home.totalTraffic", StatsApiClient.FormatBytes(stats.TotalBytes), UiKit.TextBrush);
         _trafficHost.Children.Add(grid);
         var details = new WrapPanel();
         details.Children.Add(UiKit.KV(Loc.T("home.downPackets"), stats.DownlinkPackets.ToString()));
@@ -920,13 +1019,13 @@ public sealed class HomePage : UserControl, IDisposable
         }
     }
 
-    private static void AddStat(Grid grid, int column, string labelKey, string value, Color color)
+    private static void AddStat(Grid grid, int column, string labelKey, string value, IBrush foreground)
     {
         var panel = new StackPanel { Spacing = 2, Margin = new Thickness(0, 0, 10, 6) };
         panel.Children.Add(UiKit.Key(labelKey, "caption"));
         var tb = UiKit.Text(value, null, size: 20);
         tb.FontWeight = FontWeight.SemiBold;
-        tb.Foreground = new SolidColorBrush(color);
+        tb.Foreground = foreground;
         panel.Children.Add(tb);
         Grid.SetColumn(panel, column);
         grid.Children.Add(panel);
@@ -960,7 +1059,15 @@ public sealed class HomePage : UserControl, IDisposable
 
         var text = string.Join("\n", _visibleLogs.Select(e => PrivacyText.RedactLogLine(e.Text)));
         if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+        {
             await clipboard.SetTextAsync(text);
+            if (_disposed)
+                return;
+            _copyLogsButton.Content = Loc.T("ui.copied");
+            await Task.Delay(1500);
+            if (!_disposed)
+                _copyLogsButton.Content = Loc.T("home.copyLogs");
+        }
     }
 
     private void OnLogLine(object? sender, string line)
@@ -968,11 +1075,13 @@ public sealed class HomePage : UserControl, IDisposable
         if (_disposed)
             return;
         _pendingLogs.Enqueue(line);
-        if (!_logFlushTimer.IsEnabled)
+        if (Interlocked.CompareExchange(ref _logFlushScheduled, 1, 0) == 0)
         {
             Dispatcher.UIThread.Post(() =>
             {
-                if (!_disposed && !_logFlushTimer.IsEnabled)
+                if (_disposed)
+                    return;
+                if (!_logFlushTimer.IsEnabled)
                     _logFlushTimer.Start();
             });
         }
@@ -981,31 +1090,29 @@ public sealed class HomePage : UserControl, IDisposable
     private void FlushPendingLogs()
     {
         _logFlushTimer.Stop();
-        if (_disposed || _pendingLogs.IsEmpty)
+        Interlocked.Exchange(ref _logFlushScheduled, 0);
+        if (_disposed)
+            return;
+        if (_pendingLogs.IsEmpty)
             return;
 
         var mode = CurrentLogFilterMode;
         var query = _logFilterBox.Text;
         var autoScroll = _logAutoScroll.IsChecked == true;
-        var addedVisible = false;
+        List<CoreLogEntry>? batchVisible = autoScroll ? new List<CoreLogEntry>() : null;
 
         while (_pendingLogs.TryDequeue(out var line))
         {
             var entry = CreateLogEntry(line);
-            _allLogs.Add(entry);
-            if (_allLogs.Count > MaxLogEntries)
-                _allLogs.RemoveAt(0);
+            _allLogs.Enqueue(entry);
+            while (_allLogs.Count > MaxLogEntries)
+                _allLogs.Dequeue();
             RecordHintForBanner(line, entry.Hint);
 
-            if (autoScroll)
+            if (batchVisible is not null)
             {
                 if (CoreLogFilter.Matches(entry, mode, query))
-                {
-                    _visibleLogs.Add(entry);
-                    if (_visibleLogs.Count > MaxLogEntries)
-                        _visibleLogs.RemoveAt(0);
-                    addedVisible = true;
-                }
+                    batchVisible.Add(entry);
             }
             else
             {
@@ -1013,10 +1120,48 @@ public sealed class HomePage : UserControl, IDisposable
             }
         }
 
-        if (addedVisible && autoScroll && _visibleLogs.Count > 0)
-            _logList.ScrollIntoView(_visibleLogs[^1]);
+        if (batchVisible is { Count: > 0 })
+        {
+            if (batchVisible.Count >= MaxLogEntries)
+            {
+                _visibleLogs.Clear();
+                for (var i = batchVisible.Count - MaxLogEntries; i < batchVisible.Count; i++)
+                    _visibleLogs.Add(batchVisible[i]);
+            }
+            else
+            {
+                var overflow = _visibleLogs.Count + batchVisible.Count - MaxLogEntries;
+                if (overflow > 0)
+                {
+                    // Avoid repeated O(N) shifts when a burst exceeds the ring buffer.
+                    if (overflow > 64)
+                    {
+                        RebuildVisibleLogs();
+                    }
+                    else
+                    {
+                        for (var i = 0; i < overflow; i++)
+                            _visibleLogs.RemoveAt(0);
+                        foreach (var entry in batchVisible)
+                            _visibleLogs.Add(entry);
+                    }
+                }
+                else
+                {
+                    foreach (var entry in batchVisible)
+                        _visibleLogs.Add(entry);
+                }
+            }
+            if (_visibleLogs.Count > 0)
+                _logList.ScrollIntoView(_visibleLogs[^1]);
+        }
+
         UpdateLogHintBanner();
         UpdateLogCountBadge();
+
+        // If new lines arrived between TryDequeue returning false and Interlocked.Exchange, schedule another pass.
+        if (!_pendingLogs.IsEmpty && Interlocked.CompareExchange(ref _logFlushScheduled, 1, 0) == 0)
+            _logFlushTimer.Start();
     }
 
     private static CoreLogEntry CreateLogEntry(string line) =>
@@ -1056,10 +1201,10 @@ public sealed class HomePage : UserControl, IDisposable
         }
 
         var isError = hint.Severity == CoreLogSeverity.Error;
-        _logHintBanner.Background = isError ? _hintErrBg : _hintWarnBg;
-        _logHintBanner.BorderBrush = isError ? _hintErrBorder : _hintWarnBorder;
-        _logHintTitle.Foreground = isError ? _hintErrTitleBrush : _hintWarnTitleBrush;
-        _logHintDetail.Foreground = isError ? _hintErrDetailBrush : _hintWarnDetailBrush;
+        _logHintBanner.Background = isError ? UiKit.ErrBannerBgBrush : UiKit.WarnBannerBgBrush;
+        _logHintBanner.BorderBrush = isError ? UiKit.ErrBannerBorderBrush : UiKit.WarnBannerBorderBrush;
+        _logHintTitle.Foreground = isError ? UiKit.ErrBannerTitleBrush : UiKit.WarnBannerTitleBrush;
+        _logHintDetail.Foreground = isError ? UiKit.ErrBannerDetailBrush : UiKit.WarnBannerDetailBrush;
 
         var title = Loc.T(hint.TitleKey);
         var count = _hintCounts.TryGetValue(hint.Id, out var c) ? c : 1;
@@ -1088,7 +1233,7 @@ public sealed class HomePage : UserControl, IDisposable
         if (_logAutoScroll.IsChecked != true && _pausedNewCount > 0)
         {
             _logCountBadge.Text = Loc.F("home.logPausedBadge", _pausedNewCount);
-            _logCountBadge.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+            _logCountBadge.Foreground = UiKit.WarningSolidBrush;
             return;
         }
         _logCountBadge.ClearValue(TextBlock.ForegroundProperty);

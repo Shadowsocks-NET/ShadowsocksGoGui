@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 
@@ -15,14 +16,16 @@ public static class Loc
     public const string ZhHans = "zh-Hans";
     public const string English = "en";
 
-    private static readonly Dictionary<string, Tr> Map = new(StringComparer.Ordinal);
+    private static readonly FrozenDictionary<string, Tr> Map = BuildMap();
     private static string _language = ZhHans;
 
-    static Loc()
+    private static FrozenDictionary<string, Tr> BuildMap()
     {
-        foreach (var (k, v) in Strings.Ui) Map[k] = v;
-        foreach (var (k, v) in Strings.Fields) Map[k] = v;
-        foreach (var (k, v) in Strings.Help) Map[k] = v;
+        var map = new Dictionary<string, Tr>(Strings.Ui.Count + Strings.Fields.Count + Strings.Help.Count, StringComparer.Ordinal);
+        foreach (var (k, v) in Strings.Ui) map[k] = v;
+        foreach (var (k, v) in Strings.Fields) map[k] = v;
+        foreach (var (k, v) in Strings.Help) map[k] = v;
+        return map.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     public static event EventHandler? Changed;
@@ -31,7 +34,7 @@ public static class Loc
 
     public static bool IsChinese => _language.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
 
-    public static IReadOnlyList<string> Languages { get; } = new[] { ZhHans, English };
+    public static IReadOnlyList<string> Languages { get; } = [ZhHans, English];
 
     public static void SetLanguage(string language)
     {
@@ -73,7 +76,7 @@ public static class Loc
     public static string Label(string property)
     {
         if (property.StartsWith("invert", StringComparison.Ordinal) && property.Length > 6)
-            return T("l.invertPrefix") + Label(char.ToLowerInvariant(property[6]) + property[7..]);
+            return T("l.invertPrefix") + Label(char.ToLowerInvariant(property[6]) + property.Substring(7));
         if (Map.TryGetValue("l." + property, out var tr))
             return IsChinese ? tr.Zh : tr.En;
         return Humanize(property);

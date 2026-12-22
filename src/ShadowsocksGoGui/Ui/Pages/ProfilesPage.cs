@@ -103,7 +103,14 @@ public sealed class ProfilesPage : UserControl, IDisposable
         AppHost.RestartNeededChanged += OnRestartStateChanged;
         AppHost.Core.StateChanged += OnRestartStateChanged;
         CfgObject.AnyChanged += OnConfigChanged;
-        BuildProfileList();
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.S && (e.KeyModifiers & KeyModifiers.Control) != 0)
+            {
+                SaveNow(explicitSave: true);
+                e.Handled = true;
+            }
+        };
         LoadEditor(AppHost.CurrentProfileName);
     }
 
@@ -161,14 +168,14 @@ public sealed class ProfilesPage : UserControl, IDisposable
             var badgeCol = 1;
             if (isActive)
             {
-                var activeBadge = UiKit.Badge(Loc.T("profiles.activeBadge"), "#16A34A");
+                var activeBadge = UiKit.Badge(Loc.T("profiles.activeBadge"), UiKit.SuccessSolidBrush);
                 activeBadge.Margin = new Thickness(6, 0, 0, 0);
                 Grid.SetColumn(activeBadge, badgeCol++);
                 nameRow.Children.Add(activeBadge);
             }
             if (profile.IsBroken)
             {
-                var brokenBadge = UiKit.Badge(Loc.T("profiles.invalidBadge"), "#DC2626");
+                var brokenBadge = UiKit.Badge(Loc.T("profiles.invalidBadge"), UiKit.DangerSolidBrush);
                 brokenBadge.Margin = new Thickness(6, 0, 0, 0);
                 Grid.SetColumn(brokenBadge, badgeCol);
                 nameRow.Children.Add(brokenBadge);
@@ -180,14 +187,11 @@ public sealed class ProfilesPage : UserControl, IDisposable
             var border = new Border
             {
                 Child = title,
-                Padding = new Thickness(10, 8),
-                CornerRadius = new CornerRadius(8),
-                Background = new SolidColorBrush(isEditing ? (UiKit.IsDark ? Color.Parse("#1B2A44") : Color.Parse("#E8EFFE")) : Colors.Transparent),
-                BorderBrush = new SolidColorBrush(isEditing ? (UiKit.IsDark ? Color.Parse("#3B6FD4") : Color.Parse("#B9CFF9")) : Colors.Transparent),
-                BorderThickness = new Thickness(1),
-                Margin = new Thickness(0, 0, 0, 2),
                 Cursor = UiKit.HandCursor,
             };
+            border.Classes.Add("listItem");
+            if (isEditing)
+                border.Classes.Add("selected");
             ToolTip.SetTip(border, $"{profile.Name}\n{Loc.T("profiles.editHint")}");
             border.PointerPressed += (_, _) => OpenProfile(profile.Name);
             _listHost.Children.Add(border);
@@ -353,7 +357,7 @@ public sealed class ProfilesPage : UserControl, IDisposable
             brokenPath.Cursor = UiKit.HandCursor;
             brokenPath.PointerPressed += (_, _) => AppHost.OpenInExplorer(ProfileStore.PathFor(name));
             var brokenError = UiKit.Text(Loc.F("profiles.loadFailed", _loadError ?? ""), null, wrap: true);
-            brokenError.Foreground = new SolidColorBrush(Color.Parse(UiKit.IsDark ? "#F87171" : "#DC2626"));
+            brokenError.Foreground = UiKit.DangerBrush;
 
             var brokenActions = new WrapPanel { Orientation = Orientation.Horizontal };
             brokenActions.Children.Add(Pad(UiKit.Button("ui.reload", ReloadEditedProfile, "ghost")));
@@ -503,9 +507,9 @@ public sealed class ProfilesPage : UserControl, IDisposable
         var bannerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var bannerText = UiKit.Text(Loc.T("ui.restartNeeded"), null, size: 12.5, wrap: true);
         bannerText.FontWeight = FontWeight.SemiBold;
-        bannerText.Foreground = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FCD34D") : Color.Parse("#92400E"));
+        bannerText.Foreground = UiKit.WarnBannerTitleBrush;
         _restartSummary = UiKit.Text("", "caption", wrap: true);
-        _restartSummary.Foreground = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#FDE68A") : Color.Parse("#78350F"));
+        _restartSummary.Foreground = UiKit.WarnBannerDetailBrush;
         _restartSummary.IsVisible = false;
         var bannerInfo = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         bannerInfo.Children.Add(bannerText);
@@ -529,8 +533,8 @@ public sealed class ProfilesPage : UserControl, IDisposable
             Padding = new Thickness(14, 10),
             Margin = new Thickness(0, 0, 0, 12),
             CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#3B2F12") : Color.Parse("#FEF3C7")),
-            BorderBrush = new SolidColorBrush(UiKit.IsDark ? Color.Parse("#B45309") : Color.Parse("#F59E0B")),
+            Background = UiKit.WarnBannerBgBrush,
+            BorderBrush = UiKit.WarnBannerBorderBrush,
             BorderThickness = new Thickness(1),
             IsVisible = false,
         };
@@ -618,32 +622,32 @@ public sealed class ProfilesPage : UserControl, IDisposable
 
         if (issues.Count == 0)
         {
-            _validationHost.Children.Add(BadgeLine(Loc.T("v.ok"), "#16A34A"));
+            _validationHost.Children.Add(BadgeLine(Loc.T("v.ok"), UiKit.SuccessSolidBrush));
             return;
         }
 
         var summary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
         if (errors > 0)
-            summary.Children.Add(BadgeLine(Loc.F("ui.errorCount", errors), "#DC2626"));
+            summary.Children.Add(BadgeLine(Loc.F("ui.errorCount", errors), UiKit.DangerSolidBrush));
         if (warnings > 0)
-            summary.Children.Add(BadgeLine(Loc.F("ui.warningCount", warnings), "#D97706"));
+            summary.Children.Add(BadgeLine(Loc.F("ui.warningCount", warnings), UiKit.WarningSolidBrush));
         _validationHost.Children.Add(summary);
 
         foreach (var issue in issues.Take(10))
         {
             var line = UiKit.Text("• " + issue.Message, null, size: 12, wrap: true);
-            line.Foreground = new SolidColorBrush(Color.Parse(issue.Severity == IssueSeverity.Error ? "#DC2626" : "#D97706"));
+            line.Foreground = issue.Severity == IssueSeverity.Error ? UiKit.DangerSolidBrush : UiKit.WarningSolidBrush;
             _validationHost.Children.Add(line);
         }
         if (issues.Count > 10)
             _validationHost.Children.Add(UiKit.Caption(Loc.F("profiles.moreIssues", issues.Count - 10)));
     }
 
-    private static Control BadgeLine(string text, string color)
+    private static Control BadgeLine(string text, IBrush foreground)
     {
         var tb = UiKit.Text(text, null, size: 12);
         tb.FontWeight = FontWeight.SemiBold;
-        tb.Foreground = new SolidColorBrush(Color.Parse(color));
+        tb.Foreground = foreground;
         return tb;
     }
 
