@@ -22,26 +22,32 @@ jobs:
           - os: windows-latest
             rid: win-x64
             exe: ShadowsocksGoGui.exe
-            r2r: true
+            aot: true
+            r2r: false
           - os: windows-latest
             rid: win-arm64
             exe: ShadowsocksGoGui.exe
+            aot: false
             r2r: true
           - os: ubuntu-latest
             rid: linux-x64
             exe: ShadowsocksGoGui
-            r2r: true
+            aot: true
+            r2r: false
           - os: ubuntu-latest
             rid: linux-arm64
             exe: ShadowsocksGoGui
+            aot: false
             r2r: true
           - os: ubuntu-latest
             rid: osx-x64
             exe: ShadowsocksGoGui
+            aot: false
             r2r: false
           - os: macos-latest
             rid: osx-arm64
             exe: ShadowsocksGoGui
+            aot: false
             r2r: true
 
     steps:
@@ -53,6 +59,12 @@ jobs:
         with:
           dotnet-version: "11.0.x"
 
+      - name: Install Native AOT prerequisites (Linux)
+        if: matrix.aot && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev
+
       - name: Publish self-contained portable build
         shell: bash
         run: |
@@ -60,21 +72,37 @@ jobs:
           tag="${{ github.event.release.tag_name }}"
           version="${tag#v}"
           out="artifacts/${{ matrix.rid }}"
-          dotnet publish src/ShadowsocksGoGui/ShadowsocksGoGui.csproj \
-            -c Release \
-            -r "${{ matrix.rid }}" \
-            --self-contained true \
-            -p:PublishSingleFile=true \
-            -p:PublishTrimmed=true \
-            -p:PublishReadyToRun="${{ matrix.r2r }}" \
-            -p:IncludeNativeLibrariesForSelfExtract=false \
-            -p:EnableCompressionInSingleFile=false \
-            -p:DebugType=None \
-            -p:DebugSymbols=false \
-            -p:Version="$version" \
-            -o "$out"
-          find "$out" -type f -name '*.pdb' -delete
+          if [ "${{ matrix.aot }}" = "true" ]; then
+            dotnet publish src/ShadowsocksGoGui/ShadowsocksGoGui.csproj \
+              -c Release \
+              -r "${{ matrix.rid }}" \
+              --self-contained true \
+              -p:PublishAot=true \
+              -p:OptimizationPreference=Speed \
+              -p:IlcFoldIdenticalMethodBodies=true \
+              -p:StripSymbols=true \
+              -p:DebugType=None \
+              -p:DebugSymbols=false \
+              -p:Version="$version" \
+              -o "$out"
+          else
+            dotnet publish src/ShadowsocksGoGui/ShadowsocksGoGui.csproj \
+              -c Release \
+              -r "${{ matrix.rid }}" \
+              --self-contained true \
+              -p:PublishSingleFile=true \
+              -p:PublishTrimmed=true \
+              -p:PublishReadyToRun="${{ matrix.r2r }}" \
+              -p:IncludeNativeLibrariesForSelfExtract=false \
+              -p:EnableCompressionInSingleFile=false \
+              -p:DebugType=None \
+              -p:DebugSymbols=false \
+              -p:Version="$version" \
+              -o "$out"
+          fi
+          find "$out" -type f \( -name '*.pdb' -o -name '*.dbg' \) -delete
           test -f "$out/${{ matrix.exe }}"
+          ls -lh "$out"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7.0.2

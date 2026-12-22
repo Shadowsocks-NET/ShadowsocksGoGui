@@ -26,19 +26,18 @@ jobs:
         with:
           dotnet-version: "11.0.x"
 
-      - name: Publish self-contained portable build
+      - name: Publish self-contained Native AOT build
         shell: pwsh
         run: |
           dotnet publish src/ShadowsocksGoGui/ShadowsocksGoGui.csproj `
             -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=true `
-            -p:PublishTrimmed=true `
-            -p:PublishReadyToRun=true `
-            -p:IncludeNativeLibrariesForSelfExtract=false `
-            -p:EnableCompressionInSingleFile=false `
+            -p:PublishAot=true `
+            -p:OptimizationPreference=Speed `
+            -p:IlcFoldIdenticalMethodBodies=true `
+            -p:StripSymbols=true `
             -p:DebugType=None -p:DebugSymbols=false `
             -o artifacts/win-x64
-          Get-ChildItem -Path artifacts/win-x64 -Filter *.pdb -Recurse | Remove-Item -Force
+          Get-ChildItem -Path artifacts/win-x64 -Include *.pdb,*.dbg -Recurse | Remove-Item -Force
 
       - name: Upload win-x64 artifact
         uses: actions/upload-artifact@v7.0.2

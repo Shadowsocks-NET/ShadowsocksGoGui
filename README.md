@@ -6,9 +6,10 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
-## What's new in v1.7.0-rc.1 (Pre-release)
+## What's new in v1.7.0-rc.2 (Pre-release)
 
-- **Full trimming, ReadyToRun & zero-reflection architecture**: enabled `PublishTrimmed=true` and `PublishReadyToRun` in build/release workflows (`osx-x64` cross-build remains without R2R), disabled reflection-based JSON serialization (`JsonSerializerIsReflectionEnabledByDefault=false`), enabled `IsTrimmable=true`, `TrimMode=full`, compiled bindings, and trim/runtime feature switches, and removed `CommunityToolkit.Mvvm`.
+- **Native AOT for `win-x64` & `linux-x64`**: switched `win-x64` and `linux-x64` CI/release builds to `.NET 11` Native AOT (`PublishAot=true`, `OptimizationPreference=Speed`, `IlcFoldIdenticalMethodBodies=true`, `StripSymbols=true`). Other platforms (`win-arm64`, `linux-arm64`, `osx-x64`, `osx-arm64`) stay on full-trimmed single-file builds (`ReadyToRun` enabled except cross-built `osx-x64`).
+- **Zero-reflection architecture & trimming**: disabled reflection-based JSON serialization (`JsonSerializerIsReflectionEnabledByDefault=false`), enabled `IsTrimmable=true`, `TrimMode=full`, compiled bindings, and trim/runtime feature switches, and removed `CommunityToolkit.Mvvm`.
 - **Source-generated JSON, typed metadata & span helpers**: added `CfgMetadata`, `AppJsonContext`, and `HostPort` to eliminate runtime reflection across config serialization, validation, and `FormBuilder` binding, and adopted `GeneratedRegex` and `SearchValues` across log filtering and update parsing.
 - **Performance, security & UI improvements**: single-pass SHA-256 copy hashing in `AtomicFile`, immediate startup crash detection in `CoreService`, HTTPS-to-HTTP redirect downgrade abort and bounded route pool in `SafeHttp`, ECH key redaction and O(1) ancestor lookup in `ConfigDiff`, bounded burst handling in `HomePage` logs, and shared list-item styles.
 - **Dependency upgrades**: updated Avalonia to `12.2.2`, `System.Security.Cryptography.ProtectedData` to `11.0.1`, `Microsoft.NET.Test.Sdk` to `18.13.0`, and `xunit.runner.visualstudio` to `4.0.2`.

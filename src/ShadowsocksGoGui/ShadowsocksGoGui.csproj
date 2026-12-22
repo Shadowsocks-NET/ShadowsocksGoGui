@@ -24,7 +24,7 @@
     <DebuggerSupport Condition="'$(Configuration)' == 'Release'">false</DebuggerSupport>
     <NullabilityInfoContextSupport>false</NullabilityInfoContextSupport>
     <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
-    <Version>1.7.0-rc.1</Version>
+    <Version>1.7.0-rc.2</Version>
     <Company>shadowsocks-go GUI</Company>
     <Product>Shadowsocks-go GUI</Product>
   </PropertyGroup>

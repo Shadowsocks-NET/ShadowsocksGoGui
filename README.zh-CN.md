@@ -9,9 +9,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
-## v1.7.0-rc.1 更新（预发布）
+## v1.7.0-rc.2 更新（预发布）
 
-- **全裁剪、ReadyToRun 预编译与零反射架构**：在构建与发布工作流中启用 `PublishTrimmed=true` 与 `PublishReadyToRun`（交叉发布的 `osx-x64` 除外），关闭反射 JSON 序列化（`JsonSerializerIsReflectionEnabledByDefault=false`），开启 `IsTrimmable=true`、`TrimMode=full`、编译绑定及多项裁剪/运行时特性开关，并移除 `CommunityToolkit.Mvvm`。
+- **`win-x64` 与 `linux-x64` 切换为 Native AOT**：构建与发布工作流中 `win-x64` 和 `linux-x64` 改用 `.NET 11` Native AOT（`PublishAot=true`、`OptimizationPreference=Speed`、`IlcFoldIdenticalMethodBodies=true`、`StripSymbols=true`）；其余平台（`win-arm64`、`linux-arm64`、`osx-x64`、`osx-arm64`）继续保留全裁剪单文件构建（除交叉发布的 `osx-x64` 外启用 ReadyToRun）。
+- **零反射架构与全裁剪**：关闭反射 JSON 序列化（`JsonSerializerIsReflectionEnabledByDefault=false`），开启 `IsTrimmable=true`、`TrimMode=full`、编译绑定及多项裁剪/运行时特性开关，并移除 `CommunityToolkit.Mvvm`。
 - **源生成 JSON、类型化元数据与零分配辅助**：新增 `CfgMetadata`、`AppJsonContext` 与 `HostPort`，消除配置序列化、校验与 `FormBuilder` 绑定中的运行时反射，并在日志过滤与版本解析中改用 `GeneratedRegex` 与 `SearchValues`。
 - **性能、安全与界面优化**：`AtomicFile` 单趟流式复制并计算 SHA-256；`CoreService` 立即检测启动早期崩溃；`SafeHttp` 增加 HTTPS→HTTP 重定向降级拦截与有界路线池；`ConfigDiff` 脱敏 ECH 密钥并构建 O(1) 祖先索引；`HomePage` 日志优化突发批量处理；统一列表项悬停/选中样式。
 - **依赖升级**：Avalonia 升级至 `12.2.2`，`System.Security.Cryptography.ProtectedData` 升级至 `11.0.1`，`Microsoft.NET.Test.Sdk` 升级至 `18.13.0`，`xunit.runner.visualstudio` 升级至 `4.0.2`。
