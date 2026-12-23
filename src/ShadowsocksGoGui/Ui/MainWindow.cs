@@ -49,6 +49,7 @@ public sealed class MainWindow : Window
     private bool _shutdownStarted;
     private bool _shutdownCompleted;
     private bool _firstOpened;
+    private WindowIcon? _defaultIcon;
     private TrayIconController? _tray;
 
     public bool CanHideToTray => _tray is { IsVisible: true };
@@ -60,7 +61,8 @@ public sealed class MainWindow : Window
         try
         {
             using var iconStream = AssetLoader.Open(new Uri("avares://ShadowsocksGoGui/Assets/app.png"));
-            Icon = new WindowIcon(iconStream);
+            _defaultIcon = new WindowIcon(iconStream);
+            Icon = _defaultIcon;
         }
         catch
         {
@@ -347,6 +349,7 @@ public sealed class MainWindow : Window
             _seasonalSplashBadge.IsVisible = false;
             _seasonalParticles.Configure(SeasonalKind.None, isDark);
             _appTitle.Text = Loc.T("app.title");
+            ApplySeasonalIcons(SeasonalKind.None);
             SyncSeasonalAnimation();
             return;
         }
@@ -377,7 +380,25 @@ public sealed class MainWindow : Window
         _appTitle.Text = SeasonalTheme.FormatTitleForEasterEgg(Loc.T("app.title"), kind, _splashIndex);
         UpdateSeasonalSplashText();
         _seasonalParticles.Configure(kind, isDark);
+        ApplySeasonalIcons(kind);
         SyncSeasonalAnimation();
+    }
+
+    private void ApplySeasonalIcons(SeasonalKind kind)
+    {
+        try
+        {
+            var icon = kind == SeasonalKind.None
+                ? _defaultIcon
+                : SeasonalIconFactory.GetWindowIcon(kind) ?? _defaultIcon;
+            if (icon is not null)
+                Icon = icon;
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("MainWindow.SeasonalIcon", ex);
+        }
+        _tray?.SetSeason(kind);
     }
 
     private void UpdateSeasonalSplashText()
@@ -660,6 +681,7 @@ public sealed class MainWindow : Window
                 StartCoreFromTrayAsync,
                 StopCoreFromTrayAsync,
                 SwitchProfileFromTrayAsync);
+            _tray.SetSeason(_activeSeason);
             Diag.Log("MainWindow: tray icon created");
         }
         catch (Exception ex)

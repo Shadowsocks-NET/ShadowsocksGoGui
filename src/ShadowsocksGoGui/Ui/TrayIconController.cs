@@ -15,6 +15,8 @@ public sealed class TrayIconController : IDisposable
 {
     private readonly TrayIcon _tray;
     private readonly TrayIcons _icons;
+    private readonly WindowIcon _defaultIcon;
+    private SeasonalKind _season = SeasonalKind.None;
     private readonly NativeMenuItem _openItem;
     private readonly NativeMenuItem _startItem;
     private readonly NativeMenuItem _stopItem;
@@ -64,9 +66,10 @@ public sealed class TrayIconController : IDisposable
         menu.Items.Add(_exitItem);
 
         using var iconStream = AssetLoader.Open(new Uri("avares://ShadowsocksGoGui/Assets/app.png"));
+        _defaultIcon = new WindowIcon(iconStream);
         _tray = new TrayIcon
         {
-            Icon = new WindowIcon(iconStream),
+            Icon = _defaultIcon,
             Menu = menu,
             ToolTipText = BuildToolTipText(),
         };
@@ -106,6 +109,22 @@ public sealed class TrayIconController : IDisposable
         UpdateState();
     }
 
+    public void SetSeason(SeasonalKind kind)
+    {
+        if (_disposed)
+            return;
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => SetSeason(kind));
+            return;
+        }
+        _season = kind;
+        _tray.Icon = kind == SeasonalKind.None
+            ? _defaultIcon
+            : SeasonalIconFactory.GetWindowIcon(kind) ?? _defaultIcon;
+        _tray.ToolTipText = BuildToolTipText();
+    }
+
     public void UpdateState()
     {
         if (_disposed)
@@ -125,7 +144,10 @@ public sealed class TrayIconController : IDisposable
     {
         var profile = AppHost.CurrentProfileName is { Length: > 0 } name ? name : Loc.T("ui.noProfiles");
         var state = AppHost.Core.IsRunning ? Loc.T("ui.running") : Loc.T("ui.notRunning");
-        return $"{Loc.T("app.title")} · {profile} · {state}";
+        var nameKey = SeasonalTheme.NameKey(_season);
+        return nameKey.Length > 0
+            ? $"{Loc.T("app.title")} · {Loc.T(nameKey)} · {profile} · {state}"
+            : $"{Loc.T("app.title")} · {profile} · {state}";
     }
 
     private void OnStateChanged(object? sender, EventArgs e) => UpdateState();

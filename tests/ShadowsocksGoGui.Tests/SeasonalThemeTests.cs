@@ -133,4 +133,33 @@ public class SeasonalThemeTests
         Assert.NotNull(loaded);
         Assert.Equal(SeasonalTheme.ModeSpring, loaded.SeasonalEasterEgg);
     }
+
+    [Fact]
+    public void SeasonalIconFactory_CreatesValid64x64PngForEveryActiveSeason()
+    {
+        Assert.Null(ShadowsocksGoGui.Ui.SeasonalIconFactory.CreatePngBytes(SeasonalKind.None));
+
+        SeasonalKind[] kinds =
+        [
+            SeasonalKind.NewYear,
+            SeasonalKind.SpringFestival,
+            SeasonalKind.AprilFools,
+            SeasonalKind.DragonBoat,
+            SeasonalKind.MidAutumn,
+            SeasonalKind.Halloween,
+            SeasonalKind.Christmas,
+            SeasonalKind.Secret,
+        ];
+
+        byte[] expectedSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        foreach (var kind in kinds)
+        {
+            var png = ShadowsocksGoGui.Ui.SeasonalIconFactory.CreatePngBytes(kind);
+            Assert.NotNull(png);
+            Assert.True(png.Length > 64);
+            Assert.Equal(expectedSignature, png[..8]);
+            Assert.Equal(64, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16, 4)));
+            Assert.Equal(64, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20, 4)));
+        }
+    }
 }

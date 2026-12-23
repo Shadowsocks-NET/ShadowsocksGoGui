@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -15,202 +14,6 @@ namespace ShadowsocksGoGui.Ui;
 /// </summary>
 public sealed class SeasonalPixelIcon : Control
 {
-    private const int GridSize = 12;
-
-    private static readonly string[] ChristmasGrid =
-    [
-        "....y..y....",
-        "...yyyyyy...",
-        ".dddddddddd.",
-        ".drrryyrrrd.",
-        ".drRryyRrrd.",
-        ".ddddyydddd.",
-        ".drrryyrrrd.",
-        ".drRryyRrrd.",
-        ".drRryyRrrd.",
-        ".drRryyRrrd.",
-        ".drrryyrrrd.",
-        ".dddddddddd.",
-    ];
-
-    private static readonly string[] HalloweenGrid =
-    [
-        ".....gg.....",
-        "....ggg.....",
-        "..oooooooo..",
-        ".oOooooooOo.",
-        ".oOyyoooyOo.",
-        ".oOyyoooyOo.",
-        ".oOooooooOo.",
-        ".oOyoyoyyOo.",
-        ".oOoyoyoyOo.",
-        ".oOooooooOo.",
-        "..oooooooo..",
-        "...dddddd...",
-    ];
-
-    private static readonly string[] SpringGrid =
-    [
-        "....yyyy....",
-        ".....yy.....",
-        "...yyyyyy...",
-        "..rrRrrRrr..",
-        ".rrRrrrrRrr.",
-        ".rRrrYYrrRr.",
-        ".rRrrYYrrRr.",
-        ".rrRrrrrRrr.",
-        "..rrRrrRrr..",
-        "...yyyyyy...",
-        "....y..y....",
-        "....Y..Y....",
-    ];
-
-    private static readonly string[] MidAutumnGrid =
-    [
-        "w...........",
-        "...yyyyyy...",
-        "..yYYYYYYy..",
-        ".yYYyYYYYYy.",
-        ".yYYYYYYyYy.",
-        ".yYYYYYYYYy.",
-        ".yYYYYYYYYy.",
-        ".yYyYYYYYYy.",
-        ".yYYYYYYYYy.",
-        "..yYYYYYYy..",
-        "...yyyyyy...",
-        "..........w.",
-    ];
-
-    private static readonly string[] DragonBoatGrid =
-    [
-        ".....gg.....",
-        "....gGGg....",
-        "....gGGg....",
-        "...gGggGg...",
-        "...gGygGg...",
-        "..gGyyyyGg..",
-        "..gGGggGGg..",
-        ".gGggGGggGg.",
-        ".gGGggggGGg.",
-        ".gGggggggGg.",
-        "..gggggggg..",
-        "............",
-    ];
-
-    private static readonly string[] AprilFoolsGrid =
-    [
-        ".gggggggggg.",
-        ".gGGggGGggg.",
-        ".ggddggddgg.",
-        ".ggddggddgg.",
-        ".ggggddgggg.",
-        ".gggddddggg.",
-        ".gggddddggg.",
-        ".gggdggdggg.",
-        ".gGGggggGGg.",
-        ".ggggGGgggg.",
-        ".gggggggggg.",
-        "............",
-    ];
-
-    private static readonly string[] NewYearGrid =
-    [
-        ".....y......",
-        ".m...y...b..",
-        "..m..w..b...",
-        "...g.y.y....",
-        "....ywY.....",
-        ".yywwWwwyy..",
-        "....Ywy.....",
-        "...y.y.g....",
-        "..b..w..m...",
-        ".b...y...m..",
-        ".....y......",
-        "............",
-    ];
-
-    private static readonly string[] SecretGrid =
-    [
-        "....dddd....",
-        "...dccccd...",
-        "..dcwCCCcd..",
-        ".dcwCCCCCcd.",
-        ".dcCCCCBCcd.",
-        ".dcCCCBBBcd.",
-        "..dcCBBBcd..",
-        "...dcBBcd...",
-        "....dccd....",
-        ".....dd.....",
-        "............",
-        "............",
-    ];
-
-    private static readonly Dictionary<char, IBrush> ChristmasPalette = new()
-    {
-        ['d'] = Brush("#7F1D1D"),
-        ['r'] = Brush("#DC2626"),
-        ['R'] = Brush("#EF4444"),
-        ['y'] = Brush("#FACC15"),
-    };
-
-    private static readonly Dictionary<char, IBrush> HalloweenPalette = new()
-    {
-        ['g'] = Brush("#15803D"),
-        ['o'] = Brush("#EA580C"),
-        ['O'] = Brush("#FB923C"),
-        ['y'] = Brush("#FDE047"),
-        ['d'] = Brush("#9A3412"),
-    };
-
-    private static readonly Dictionary<char, IBrush> SpringPalette = new()
-    {
-        ['r'] = Brush("#DC2626"),
-        ['R'] = Brush("#EF4444"),
-        ['y'] = Brush("#D97706"),
-        ['Y'] = Brush("#FACC15"),
-    };
-
-    private static readonly Dictionary<char, IBrush> MidAutumnPalette = new()
-    {
-        ['y'] = Brush("#F59E0B"),
-        ['Y'] = Brush("#FEF08A"),
-        ['w'] = Brush("#FFFFFF"),
-    };
-
-    private static readonly Dictionary<char, IBrush> DragonBoatPalette = new()
-    {
-        ['g'] = Brush("#047857"),
-        ['G'] = Brush("#34D399"),
-        ['y'] = Brush("#FACC15"),
-    };
-
-    private static readonly Dictionary<char, IBrush> AprilFoolsPalette = new()
-    {
-        ['g'] = Brush("#16A34A"),
-        ['G'] = Brush("#4ADE80"),
-        ['d'] = Brush("#14532D"),
-    };
-
-    private static readonly Dictionary<char, IBrush> NewYearPalette = new()
-    {
-        ['y'] = Brush("#FACC15"),
-        ['Y'] = Brush("#F59E0B"),
-        ['w'] = Brush("#FFFFFF"),
-        ['W'] = Brush("#FEF08A"),
-        ['m'] = Brush("#EC4899"),
-        ['b'] = Brush("#38BDF8"),
-        ['g'] = Brush("#4ADE80"),
-    };
-
-    private static readonly Dictionary<char, IBrush> SecretPalette = new()
-    {
-        ['d'] = Brush("#0E7490"),
-        ['c'] = Brush("#06B6D4"),
-        ['C'] = Brush("#22D3EE"),
-        ['B'] = Brush("#67E8F9"),
-        ['w'] = Brush("#ECFEFF"),
-    };
-
     private SeasonalKind _kind = SeasonalKind.None;
 
     public SeasonalPixelIcon()
@@ -240,27 +43,16 @@ public sealed class SeasonalPixelIcon : Control
         if (_kind == SeasonalKind.None)
             return;
 
-        var (grid, palette) = _kind switch
-        {
-            SeasonalKind.Christmas => (ChristmasGrid, ChristmasPalette),
-            SeasonalKind.Halloween => (HalloweenGrid, HalloweenPalette),
-            SeasonalKind.SpringFestival => (SpringGrid, SpringPalette),
-            SeasonalKind.MidAutumn => (MidAutumnGrid, MidAutumnPalette),
-            SeasonalKind.DragonBoat => (DragonBoatGrid, DragonBoatPalette),
-            SeasonalKind.AprilFools => (AprilFoolsGrid, AprilFoolsPalette),
-            SeasonalKind.NewYear => (NewYearGrid, NewYearPalette),
-            SeasonalKind.Secret => (SecretGrid, SecretPalette),
-            _ => (null, null),
-        };
+        var (grid, palette) = SeasonalPixelArt.GetBrushes(_kind);
         if (grid is null || palette is null)
             return;
 
-        var cellW = Bounds.Width / GridSize;
-        var cellH = Bounds.Height / GridSize;
-        for (var y = 0; y < grid.Length && y < GridSize; y++)
+        var cellW = Bounds.Width / SeasonalPixelArt.GridSize;
+        var cellH = Bounds.Height / SeasonalPixelArt.GridSize;
+        for (var y = 0; y < grid.Length && y < SeasonalPixelArt.GridSize; y++)
         {
             var row = grid[y];
-            var len = Math.Min(row.Length, GridSize);
+            var len = Math.Min(row.Length, SeasonalPixelArt.GridSize);
             for (var x = 0; x < len; x++)
             {
                 var ch = row[x];
@@ -270,8 +62,6 @@ public sealed class SeasonalPixelIcon : Control
             }
         }
     }
-
-    private static IBrush Brush(string hex) => new ImmutableSolidColorBrush(Color.Parse(hex));
 }
 
 /// <summary>
