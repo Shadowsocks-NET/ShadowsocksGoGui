@@ -6,6 +6,10 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.7.0-rc.6 (Pre-release)
+
+- **Festive window, taskbar & tray icons**: extracted shared `SeasonalPixelArt` grids/colors and added a pure-managed 64×64 RGBA PNG encoder (`SeasonalIconFactory`) so active seasonal themes and the 5-click diamond Easter egg also update the window/taskbar icon, system tray icon, and tray tooltip — reverting cleanly to `Assets/app.png` when off.
+
 ## What's new in v1.7.0-rc.5 (Pre-release)
 
 - **Native AOT across all 6 release platforms**: switched `release.yml` to native OS runners (`windows-latest`, `windows-11-arm`, `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15-intel` for both `osx-x64` and `osx-arm64`) so all 6 platforms ship as `.NET 11` Native AOT self-contained portable builds, and clean up macOS `.dSYM` bundles during packaging.

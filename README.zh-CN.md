@@ -9,6 +9,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.7.0-rc.6 更新（预发布）
+
+- **窗口 / 任务栏 / 托盘节日像素图标同步**：抽出共享的 `SeasonalPixelArt` 像素图数据源并新增纯托管 64×64 RGBA PNG 生成器（`SeasonalIconFactory`），激活节日主题或 5 连点钻石彩蛋时，窗口图标、任务栏图标与托盘图标（及悬停提示）同步切换，关闭后自动恢复为默认 `Assets/app.png`。
+
 ## v1.7.0-rc.5 更新（预发布）
 
 - **全平台 Native AOT 发布**：将 `release.yml` 切换为对应原生系统 runner（`windows-latest`、`windows-11-arm`、`ubuntu-latest`、`ubuntu-24.04-arm`，以及 `macos-15-intel` 交叉编译 `osx-arm64` 以规避 ARM64 macOS 排队），六个平台统一输出 `.NET 11` Native AOT 便携包，并清理 macOS `.dSYM` 符号目录。
