@@ -6,6 +6,11 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.7.0-rc.4 (Pre-release)
+
+- **Stable & Beta/Pre-release update channels**: added an **Update channel** selector (`Stable` / `Beta / Pre-release (incl. RC)`) in Settings → GUI update. Stable continues to query `/releases/latest`; Beta queries `/releases?per_page=20` (skipping drafts, picking the highest SemVer release including pre-releases) with a `releases.atom` fallback when `api.github.com` is unreachable.
+- **SemVer 2.0 pre-release comparison & full version display**: upgraded `AppUpdateService.IsNewer` to compare pre-release identifiers properly (e.g., `1.7.0 > 1.7.0-rc.10 > 1.7.0-rc.2 > 1.6.7`, ignoring `+commit` build metadata) and added `CurrentVersionFull` so pre-release versions display accurately in Settings.
+
 ## What's new in v1.7.0-rc.3 (Pre-release)
 
 - **Minecraft-style seasonal Easter eggs**: added date-based pixel-art header themes (`Christmas` Dec 24–26, `Halloween` Oct 31, `Spring Festival` Lunar New Year's Eve through Lantern Festival, `Mid-Autumn`, `Dragon Boat`, `April Fools`, and `New Year's Day`) with `ChineseLunisolarCalendar` support, aliased 12×12 vector pixel icons, lightweight ambient particles, clickable tilted splash badges, and a 5-click-on-title secret diamond Easter egg.
