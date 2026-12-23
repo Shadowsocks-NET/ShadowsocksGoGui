@@ -28,6 +28,7 @@ public sealed class SettingsPage : UserControl, IDisposable
     private readonly TextBlock _appUpdateText = UiKit.Text("", "caption", wrap: true);
     private readonly Button _appCheck;
     private readonly Button _appInstall;
+    private readonly ComboBox _appChannel = new() { Classes = { "field" }, MinWidth = 220 };
     private readonly ComboBox _language = new() { Classes = { "field" } };
     private readonly ComboBox _theme = new() { Classes = { "field" } };
     private readonly ComboBox _seasonal = new() { Classes = { "field" } };
@@ -139,6 +140,11 @@ public sealed class SettingsPage : UserControl, IDisposable
         _corePath.Text = s.CorePath;
         _autoCheck.IsChecked = s.AutoCheckCoreUpdates;
         _autoDownload.IsChecked = s.AutoDownloadCoreUpdates;
+
+        _appChannel.Items.Clear();
+        foreach (var ch in AppUpdateService.Channels)
+            _appChannel.Items.Add(new ComboBoxItem { Content = Loc.T("choice.updateChannel." + ch), Tag = ch });
+        SelectByTag(_appChannel, s.UpdateChannel == AppUpdateService.ChannelBeta ? AppUpdateService.ChannelBeta : AppUpdateService.ChannelStable);
         _inlineHelp.IsChecked = s.ShowInlineHelp;
         _confirmDelete.IsChecked = s.ConfirmDestructiveActions;
         _checkSubs.IsChecked = s.CheckSubscriptionUpdatesOnStartup;
@@ -274,6 +280,16 @@ public sealed class SettingsPage : UserControl, IDisposable
 
     private Control BuildAppUpdateCard()
     {
+        _appChannel.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _appChannel.SelectedItem is not ComboBoxItem item || item.Tag is not string channel)
+                return;
+            AppHost.Settings.UpdateChannel = channel;
+            _appRelease = null;
+            _appInstall.IsEnabled = false;
+            RefreshAppVersion();
+        };
+
         var buttons = new WrapPanel();
         buttons.Children.Add(Pad(_appCheck));
         buttons.Children.Add(Pad(_appInstall));
@@ -288,8 +304,18 @@ public sealed class SettingsPage : UserControl, IDisposable
         top.Children.Add(info);
         top.Children.Add(buttons);
 
+        var channelRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        var channelLabel = UiKit.Text(Loc.T("settings.updateChannel"), "fieldLabel");
+        channelLabel.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetColumn(channelLabel, 0);
+        Grid.SetColumn(_appChannel, 1);
+        channelRow.Children.Add(channelLabel);
+        channelRow.Children.Add(_appChannel);
+
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(UiKit.SectionHeader("settings.appUpdate", "settings.appUpdateHint"));
+        body.Children.Add(channelRow);
+        body.Children.Add(UiKit.Caption(Loc.T("settings.updateChannelHint")));
         body.Children.Add(top);
         body.Children.Add(UiKit.Separator());
         body.Children.Add(UiKit.Link(Loc.T("settings.openReleases"), () => AppHost.OpenHttpsUrl(AppUpdateService.ReleasesPageUrl)));
@@ -843,7 +869,7 @@ public sealed class SettingsPage : UserControl, IDisposable
 
     private void RefreshAppVersion()
     {
-        _appVersionText.Text = Loc.F("settings.appVersion", AppUpdateService.CurrentVersionText);
+        _appVersionText.Text = Loc.F("settings.appVersion", AppUpdateService.CurrentVersionFull);
         if (!AppUpdateService.CanSelfUpdate(out _))
         {
             SetAppUpdateText(Loc.T("settings.appUpdateUnsupported"), "#D97706");
@@ -866,20 +892,23 @@ public sealed class SettingsPage : UserControl, IDisposable
         SetAppUpdateText(Loc.T("settings.checkingAppUpdate"), UiKit.SecondaryColorHex);
         try
         {
-            var release = await AppUpdateService.CheckLatestReleaseAsync(_appUpdateCts.Token);
+            var release = await AppUpdateService.CheckLatestReleaseAsync(AppHost.Settings.UpdateChannel, _appUpdateCts.Token);
             if (_disposed)
                 return;
             _appRelease = release;
 
+            var tagLabel = release.IsPrerelease
+                ? $"{release.TagName} ({Loc.T("settings.prereleaseTag")})"
+                : release.TagName;
             if (release.HasUpdate)
             {
                 var asset = release.AssetName is { Length: > 0 } name ? "\n" + name : "";
-                SetAppUpdateText(Loc.F("settings.appUpdateAvailable", release.TagName) + asset, "#D97706");
+                SetAppUpdateText(Loc.F("settings.appUpdateAvailable", tagLabel) + asset, "#D97706");
                 _appInstall.IsEnabled = release.AssetUrl is not null && AppUpdateService.CanSelfUpdate(out _);
             }
             else
             {
-                SetAppUpdateText(Loc.F("settings.appUpdateLatest", release.TagName), "#16A34A");
+                SetAppUpdateText(Loc.F("settings.appUpdateLatest", tagLabel), "#16A34A");
                 _appInstall.IsEnabled = false;
             }
         }

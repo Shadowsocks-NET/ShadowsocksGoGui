@@ -79,6 +79,91 @@ public class AppUpdateServiceTests
     }
 
     [Theory]
+    [InlineData("v1.7.0-rc.1", "1.6.7", true)]
+    [InlineData("v1.7.0-rc.3", "1.7.0-rc.2", true)]
+    [InlineData("v1.7.0-rc.10", "1.7.0-rc.2", true)]
+    [InlineData("v1.7.0-rc.2", "1.7.0-rc.10", false)]
+    [InlineData("v1.7.0", "1.7.0-rc.3", true)]
+    [InlineData("v1.7.0-rc.3", "1.7.0", false)]
+    [InlineData("v1.7.0-beta.1", "1.7.0-alpha.9", true)]
+    [InlineData("v1.7.0-rc.1", "1.7.0-beta.5", true)]
+    [InlineData("v1.7.0-rc.3+abcdef", "1.7.0-rc.3", false)]
+    [InlineData("v1.7.0-rc.3", "1.7.0-rc.3+abcdef", false)]
+    public void IsNewer_ComparesSemVerPrereleasesCorrectly(string candidate, string current, bool expected)
+    {
+        Assert.Equal(expected, AppUpdateService.IsNewer(candidate, current));
+    }
+
+    [Fact]
+    public void ParseLatestFromReleasesListJson_RespectsChannelAndSkipsDrafts()
+    {
+        const string json = """
+            [
+              { "tag_name": "v2.0.0-alpha.1", "draft": true, "prerelease": true, "assets": [] },
+              { "tag_name": "v1.7.0-rc.3", "draft": false, "prerelease": true, "assets": [] },
+              { "tag_name": "v1.7.0-rc.2", "draft": false, "prerelease": true, "assets": [] },
+              { "tag_name": "v1.6.7", "draft": false, "prerelease": false, "assets": [] }
+            ]
+            """;
+
+        var stable = AppUpdateService.ParseLatestFromReleasesListJson(json, includePrerelease: false);
+        Assert.NotNull(stable);
+        Assert.Equal("v1.6.7", stable.TagName);
+        Assert.False(stable.IsPrerelease);
+
+        var beta = AppUpdateService.ParseLatestFromReleasesListJson(json, includePrerelease: true);
+        Assert.NotNull(beta);
+        Assert.Equal("v1.7.0-rc.3", beta.TagName);
+        Assert.True(beta.IsPrerelease);
+    }
+
+    [Fact]
+    public void ParseLatestFromReleasesListJson_PrefersStableOverOlderRcOfSameVersion()
+    {
+        const string json = """
+            [
+              { "tag_name": "v1.7.0-rc.3", "draft": false, "prerelease": true, "assets": [] },
+              { "tag_name": "v1.7.0", "draft": false, "prerelease": false, "assets": [] }
+            ]
+            """;
+
+        var beta = AppUpdateService.ParseLatestFromReleasesListJson(json, includePrerelease: true);
+        Assert.NotNull(beta);
+        Assert.Equal("v1.7.0", beta.TagName);
+        Assert.False(beta.IsPrerelease);
+    }
+
+    [Fact]
+    public void ParseTagsFromAtom_ExtractsAndDeduplicatesTags()
+    {
+        const string atom = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry><link href="https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/tag/v1.7.0-rc.3"/></entry>
+              <entry><link href="https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/tag/v1.7.0-rc.3"/></entry>
+              <entry><link href="https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/tag/v1.7.0-rc.2"/></entry>
+              <entry><link href="https://github.com/Shadowsocks-NET/ShadowsocksGoGui/releases/tag/v1.6.7"/></entry>
+            </feed>
+            """;
+
+        var tags = AppUpdateService.ParseTagsFromAtom(atom);
+        Assert.Equal(["v1.7.0-rc.3", "v1.7.0-rc.2", "v1.6.7"], tags);
+    }
+
+    [Fact]
+    public void AppSettings_RoundTripsUpdateChannelAndNormalizesInvalidValues()
+    {
+        var settings = new AppSettings { UpdateChannel = "beta" };
+        var json = System.Text.Json.JsonSerializer.Serialize(settings, AppJsonContext.Indented.AppSettings);
+        var loaded = System.Text.Json.JsonSerializer.Deserialize(json, AppJsonContext.Indented.AppSettings);
+
+        Assert.NotNull(loaded);
+        Assert.Equal("beta", loaded.UpdateChannel);
+
+        loaded.UpdateChannel = "nightly";
+        Assert.Equal("stable", loaded.UpdateChannel);
+    }
+
+    [Theory]
     [InlineData("ShadowsocksGoGui.exe", true, "ShadowsocksGoGui.exe")]
     [InlineData("./libSkiaSharp.dll", true, "libSkiaSharp.dll")]
     [InlineData(".\\av_libglesv2.dll", true, "av_libglesv2.dll")]

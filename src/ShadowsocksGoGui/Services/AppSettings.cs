@@ -25,6 +25,7 @@ public sealed class AppSettings : INotifyPropertyChanged
     public string CorePath { get => field; set { if (SetProperty(ref field, value ?? "")) AppSettingsStore.RequestSave(); } } = "";
     public bool AutoCheckCoreUpdates { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } }
     public bool AutoDownloadCoreUpdates { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } }
+    public string UpdateChannel { get => field; set { if (SetProperty(ref field, value == "beta" ? "beta" : "stable")) AppSettingsStore.RequestSave(); } } = "stable";
     public string Language { get => field; set { if (SetProperty(ref field, value ?? "")) AppSettingsStore.RequestSave(); } } = "";
     public string Theme { get => field; set { if (SetProperty(ref field, value ?? "system")) AppSettingsStore.RequestSave(); } } = "system";
     public string SeasonalEasterEgg { get => field; set { if (SetProperty(ref field, value ?? "auto")) AppSettingsStore.RequestSave(); } } = "auto";

@@ -23,6 +23,7 @@ public sealed class AppUpdateRelease
     public string TagName { get; set; } = "";
     public string HtmlUrl { get; set; } = "";
     public string PublishedAt { get; set; } = "";
+    public bool IsPrerelease { get; set; }
     public string? AssetName { get; set; }
     public string? AssetUrl { get; set; }
     public string? AssetDigest { get; set; }
@@ -46,6 +47,10 @@ public sealed class AppUpdateException(string message, Exception? inner = null) 
 /// </summary>
 public static partial class AppUpdateService
 {
+    public const string ChannelStable = "stable";
+    public const string ChannelBeta = "beta";
+    public static IReadOnlyList<string> Channels { get; } = [ChannelStable, ChannelBeta];
+
     private const string Repo = "Shadowsocks-NET/ShadowsocksGoGui";
     private const string ExpectedExeName = "ShadowsocksGoGui.exe";
     private const string BackupDirName = "ShadowsocksGoGui.old";
@@ -65,10 +70,15 @@ public static partial class AppUpdateService
     /// <summary>Upper bound for the number of files in a portable package.</summary>
     private const int MaxExtractedFileCount = 64;
 
-    [GeneratedRegex(@"(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?", RegexOptions.CultureInvariant)]
     private static partial Regex VersionPatternRegex();
 
+    [GeneratedRegex(@"/releases/tag/([^""'?#<>\s/]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex AtomTagRegex();
+
     public static Version CurrentVersion { get; } = ReadCurrentVersion();
+
+    public static string CurrentVersionFull { get; } = ReadCurrentVersionFull();
 
     public static string CurrentVersionText
     {
@@ -216,13 +226,26 @@ public static partial class AppUpdateService
         return true;
     }
 
-    public static async Task<AppUpdateRelease> CheckLatestReleaseAsync(CancellationToken ct = default)
+    public static Task<AppUpdateRelease> CheckLatestReleaseAsync(CancellationToken ct = default) =>
+        CheckLatestReleaseAsync(ChannelStable, ct);
+
+    public static async Task<AppUpdateRelease> CheckLatestReleaseAsync(string channel, CancellationToken ct = default)
     {
-        const string apiUrl = $"https://api.github.com/repos/{Repo}/releases/latest";
+        var includePrerelease = string.Equals(channel, ChannelBeta, StringComparison.OrdinalIgnoreCase);
+        var apiUrl = includePrerelease
+            ? $"https://api.github.com/repos/{Repo}/releases?per_page=20"
+            : $"https://api.github.com/repos/{Repo}/releases/latest";
         Exception apiError;
         try
         {
             var json = await SafeHttp.GetStringAsync(apiUrl, ct, timeout: TimeSpan.FromSeconds(20), accept: GitHubAccept);
+            if (includePrerelease)
+            {
+                var found = ParseLatestFromReleasesListJson(json, includePrerelease: true);
+                if (found is not null)
+                    return found;
+                throw new InvalidDataException("No published release was found on GitHub.");
+            }
             return ParseReleaseJson(json);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -240,11 +263,13 @@ public static partial class AppUpdateService
         }
 
         // api.github.com is blocked or rate-limited on some networks while github.com
-        // (where the release assets live) still works. The releases/latest redirect exposes
-        // the tag, and asset names follow a fixed pattern, so build the release from it.
+        // (where the release assets live) still works. For stable, /releases/latest redirects
+        // to the tag; for beta, releases.atom lists both stable and pre-release tags.
         try
         {
-            return await CheckLatestReleaseFromWebAsync(ct);
+            return includePrerelease
+                ? await CheckLatestPrereleaseFromAtomAsync(ct)
+                : await CheckLatestReleaseFromWebAsync(ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -263,16 +288,47 @@ public static partial class AppUpdateService
         }
     }
 
+    internal static AppUpdateRelease? ParseLatestFromReleasesListJson(string json, bool includePrerelease)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            return null;
+
+        AppUpdateRelease? best = null;
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+            if (item.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True)
+                continue;
+            var isPre = item.TryGetProperty("prerelease", out var pre) && pre.ValueKind == JsonValueKind.True;
+            if (isPre && !includePrerelease)
+                continue;
+
+            var candidate = ParseReleaseElement(item);
+            if (candidate.TagName.Length == 0)
+                continue;
+            if (best is null || IsNewer(candidate.TagName, best.TagName))
+                best = candidate;
+        }
+
+        return best;
+    }
+
     private static AppUpdateRelease ParseReleaseJson(string json)
     {
         using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
+        return ParseReleaseElement(doc.RootElement);
+    }
 
+    private static AppUpdateRelease ParseReleaseElement(JsonElement root)
+    {
         var release = new AppUpdateRelease
         {
             TagName = root.TryGetProperty("tag_name", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "",
             HtmlUrl = root.TryGetProperty("html_url", out var h) && h.ValueKind == JsonValueKind.String ? h.GetString() ?? "" : "",
             PublishedAt = root.TryGetProperty("published_at", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "",
+            IsPrerelease = root.TryGetProperty("prerelease", out var pre) && pre.ValueKind == JsonValueKind.True,
         };
 
         var assets = new List<(string Name, string Url, string? Digest, long Size)>();
@@ -324,8 +380,7 @@ public static partial class AppUpdateService
 
     private static void SetHasUpdate(AppUpdateRelease release)
     {
-        var latest = ParseVersion(release.TagName);
-        release.HasUpdate = latest is not null && Normalize(latest) > Normalize(CurrentVersion);
+        release.HasUpdate = IsNewer(release.TagName, CurrentVersionFull);
     }
 
     private static async Task<AppUpdateRelease> CheckLatestReleaseFromWebAsync(CancellationToken ct)
@@ -340,12 +395,50 @@ public static partial class AppUpdateService
         if (tag is null)
             throw new HttpRequestException("Could not read the latest release tag from GitHub.");
 
+        return BuildReleaseFromTag(tag, isPrerelease: IsPrereleaseTag(tag));
+    }
+
+    private static async Task<AppUpdateRelease> CheckLatestPrereleaseFromAtomAsync(CancellationToken ct)
+    {
+        const string feedUrl = $"https://github.com/{Repo}/releases.atom";
+        var xml = await SafeHttp.GetStringAsync(feedUrl, ct, timeout: TimeSpan.FromSeconds(20));
+        var tags = ParseTagsFromAtom(xml);
+        string? best = null;
+        foreach (var tag in tags)
+        {
+            if (best is null || IsNewer(tag, best))
+                best = tag;
+        }
+        if (best is null)
+            throw new HttpRequestException("Could not read any release tag from GitHub Atom feed.");
+
+        return BuildReleaseFromTag(best, isPrerelease: IsPrereleaseTag(best));
+    }
+
+    internal static List<string> ParseTagsFromAtom(string? xml)
+    {
+        var tags = new List<string>();
+        if (string.IsNullOrWhiteSpace(xml))
+            return tags;
+
+        foreach (Match match in AtomTagRegex().Matches(xml))
+        {
+            var tag = Uri.UnescapeDataString(match.Groups[1].Value).Trim();
+            if (tag.Length > 0 && !tags.Contains(tag, StringComparer.Ordinal))
+                tags.Add(tag);
+        }
+        return tags;
+    }
+
+    private static AppUpdateRelease BuildReleaseFromTag(string tag, bool isPrerelease)
+    {
         var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
         var assetName = $"ShadowsocksGoGui-{tag}-windows-{arch}-portable.tar.zst";
         var release = new AppUpdateRelease
         {
             TagName = tag,
             HtmlUrl = $"https://github.com/{Repo}/releases/tag/{Uri.EscapeDataString(tag)}",
+            IsPrerelease = isPrerelease,
             AssetName = assetName,
             // Asset names are deterministic (release workflow); null digest makes the
             // installer verify against the release's SHA256SUMS.txt instead.
@@ -354,6 +447,9 @@ public static partial class AppUpdateService
         SetHasUpdate(release);
         return release;
     }
+
+    internal static bool IsPrereleaseTag(string? tag) =>
+        TryParseSemVer(tag, out _, out var pre) && pre.Length > 0;
 
     /// <summary>Extracts "v1.5.1" from "https://github.com/.../releases/tag/v1.5.1".</summary>
     public static string? ParseTagFromReleasePageUrl(string? url)
@@ -753,23 +849,52 @@ public static partial class AppUpdateService
         }
     }
 
-    public static Version? ParseVersion(string? text)
+    private static string ReadCurrentVersionFull()
     {
+        try
+        {
+            var info = Assembly.GetExecutingAssembly()
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(info))
+            {
+                var plus = info.IndexOf('+');
+                var clean = (plus >= 0 ? info[..plus] : info).Trim();
+                if (clean.Length > 0 && TryParseSemVer(clean, out _, out _))
+                    return clean;
+            }
+        }
+        catch (Exception ex)
+        {
+            Diag.Exception("AppUpdateService.ReadCurrentVersionFull", ex);
+        }
+
+        return CurrentVersionText;
+    }
+
+    public static Version? ParseVersion(string? text) =>
+        TryParseSemVer(text, out var version, out _) ? version : null;
+
+    internal static bool TryParseSemVer(string? text, out Version version, out string prerelease)
+    {
+        version = new Version(0, 0, 0, 0);
+        prerelease = "";
         if (string.IsNullOrWhiteSpace(text))
-            return null;
+            return false;
 
         var match = VersionPatternRegex().Match(text);
         if (!match.Success)
-            return null;
+            return false;
 
         if (!TryPart(match, 1, out var major) ||
             !TryPart(match, 2, out var minor) ||
             !TryPart(match, 3, out var build) ||
             !TryPart(match, 4, out var revision))
         {
-            return null;
+            return false;
         }
-        return new Version(major, minor, build, revision);
+        version = new Version(major, minor, build, revision);
+        prerelease = match.Groups[5].Success ? match.Groups[5].Value : "";
+        return true;
 
         static bool TryPart(Match m, int group, out int value)
         {
@@ -784,22 +909,54 @@ public static partial class AppUpdateService
 
     /// <summary>
     /// True when <paramref name="candidate"/> is newer than <paramref name="current"/>.
-    /// Both sides may be arbitrary strings ("v1.3.0", "shadowsocks-go v1.15.2").
+    /// Supports SemVer 2.0 pre-release identifiers (e.g. 1.7.0 &gt; 1.7.0-rc.10 &gt; 1.7.0-rc.2 &gt; 1.6.7).
     /// </summary>
     public static bool IsNewer(string? candidate, string? current)
     {
-        var latest = ParseVersion(candidate);
-        if (latest is null)
+        if (!TryParseSemVer(candidate, out var latest, out var latestPre))
             return false;
 
-        var installed = ParseVersion(current);
-        if (installed is null)
+        if (!TryParseSemVer(current, out var installed, out var installedPre))
         {
             return !string.Equals(candidate?.Trim().TrimStart('v', 'V'), current?.Trim(),
                 StringComparison.OrdinalIgnoreCase);
         }
 
-        return Normalize(latest) > Normalize(installed);
+        var cmp = Normalize(latest).CompareTo(Normalize(installed));
+        if (cmp != 0)
+            return cmp > 0;
+
+        return ComparePrerelease(latestPre, installedPre) > 0;
+    }
+
+    private static int ComparePrerelease(string a, string b)
+    {
+        var aEmpty = a.Length == 0;
+        var bEmpty = b.Length == 0;
+        if (aEmpty && bEmpty) return 0;
+        if (aEmpty) return 1;  // stable > prerelease
+        if (bEmpty) return -1; // prerelease < stable
+
+        var aParts = a.Split('.');
+        var bParts = b.Split('.');
+        var len = Math.Min(aParts.Length, bParts.Length);
+        for (var i = 0; i < len; i++)
+        {
+            var aPart = aParts[i];
+            var bPart = bParts[i];
+            if (string.Equals(aPart, bPart, StringComparison.Ordinal))
+                continue;
+
+            var aIsNum = int.TryParse(aPart, NumberStyles.None, CultureInfo.InvariantCulture, out var aNum);
+            var bIsNum = int.TryParse(bPart, NumberStyles.None, CultureInfo.InvariantCulture, out var bNum);
+            if (aIsNum && bIsNum)
+                return aNum.CompareTo(bNum);
+            if (aIsNum != bIsNum)
+                return aIsNum ? -1 : 1; // SemVer: numeric identifiers have lower precedence than non-numeric.
+            return string.CompareOrdinal(aPart, bPart);
+        }
+
+        return aParts.Length.CompareTo(bParts.Length);
     }
 
     private static Version Normalize(Version v) =>
