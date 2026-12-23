@@ -9,6 +9,11 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.7.0-rc.3 更新（预发布）
+
+- **Minecraft 风格节日彩蛋与隐藏彩蛋**：按日期自动触发圣诞节（12 月 24–26 日）、万圣节（10 月 31 日）、春节（农历除夕至元宵节）、中秋节、端午节、愚人节与元旦主题（基于 `ChineseLunisolarCalendar` 准确判定农历与闰月），包含 12×12 像素风矢量图标、轻量环境像素粒子、可点击切换的倾斜标语徽章，以及连点标题 5 次的隐藏钻石彩蛋。
+- **支持关闭与预览**：在 **设置 → 外观与语言 → 节日彩蛋（MC 风格）** 新增下拉项，可随时在自动、关闭或任意指定节日之间即时切换并持久化。
+
 ## v1.7.0-rc.2 更新（预发布）
 
 - **`win-x64` 与 `linux-x64` 切换为 Native AOT**：构建与发布工作流中 `win-x64` 和 `linux-x64` 改用 `.NET 11` Native AOT（`PublishAot=true`、`OptimizationPreference=Speed`、`IlcFoldIdenticalMethodBodies=true`、`StripSymbols=true`）；其余平台（`win-arm64`、`linux-arm64`、`osx-x64`、`osx-arm64`）继续保留全裁剪单文件构建（除交叉发布的 `osx-x64` 外启用 ReadyToRun）。

@@ -6,6 +6,11 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.7.0-rc.3 (Pre-release)
+
+- **Minecraft-style seasonal Easter eggs**: added date-based pixel-art header themes (`Christmas` Dec 24–26, `Halloween` Oct 31, `Spring Festival` Lunar New Year's Eve through Lantern Festival, `Mid-Autumn`, `Dragon Boat`, `April Fools`, and `New Year's Day`) with `ChineseLunisolarCalendar` support, aliased 12×12 vector pixel icons, lightweight ambient particles, clickable tilted splash badges, and a 5-click-on-title secret diamond Easter egg.
+- **Settings preview & toggle**: added **Seasonal Easter eggs (MC style)** under Settings → Appearance (`auto` / `off` / force preview any festival) with instant header updates and source-generated JSON persistence.
+
 ## What's new in v1.7.0-rc.2 (Pre-release)
 
 - **Native AOT for `win-x64` & `linux-x64`**: switched `win-x64` and `linux-x64` CI/release builds to `.NET 11` Native AOT (`PublishAot=true`, `OptimizationPreference=Speed`, `IlcFoldIdenticalMethodBodies=true`, `StripSymbols=true`). Other platforms (`win-arm64`, `linux-arm64`, `osx-x64`, `osx-arm64`) stay on full-trimmed single-file builds (`ReadyToRun` enabled except cross-built `osx-x64`).
