@@ -26,9 +26,22 @@ public sealed class MainWindow : Window
     private readonly TextBlock _appTitle;
     private readonly TextBlock _appTagline;
     private readonly Button _settingsLink;
+    private readonly Border _headerCard;
+    private readonly SeasonalPixelIcon _seasonalIcon = new();
+    private readonly SeasonalParticleCanvas _seasonalParticles = new();
+    private readonly TextBlock _seasonalSplashText;
+    private readonly Border _seasonalSplashBadge;
+    private readonly ScaleTransform _seasonalSplashScale = new(1, 1);
+    private readonly DispatcherTimer _seasonalPulseTimer;
     private readonly Dictionary<int, Control> _pageCache = new();
     private readonly CoreCrashWatchdog _watchdog = new();
     private CancellationTokenSource? _watchdogCts;
+    private SeasonalKind _activeSeason = SeasonalKind.None;
+    private int _splashIndex;
+    private int _titleTapCount;
+    private DateTime _lastTitleTapUtc;
+    private bool _secretEggActive;
+    private double _pulsePhase;
     private bool _rebuildPending;
     private bool _versionBusy;
     private bool _versionRefreshQueued;
@@ -61,24 +74,79 @@ public sealed class MainWindow : Window
 
         _appTitle = UiKit.Text(Loc.T("app.title"), null, size: 22);
         _appTitle.FontWeight = FontWeight.Bold;
+        _appTitle.Cursor = UiKit.HandCursor;
+        _appTitle.PointerPressed += (_, _) => OnTitleClicked();
+
+        _seasonalSplashText = new TextBlock
+        {
+            FontSize = 11.5,
+            FontWeight = FontWeight.Bold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var splashTransform = new TransformGroup();
+        splashTransform.Children.Add(_seasonalSplashScale);
+        splashTransform.Children.Add(new RotateTransform(-3.5));
+        _seasonalSplashBadge = new Border
+        {
+            Child = _seasonalSplashText,
+            Padding = new Thickness(7, 2),
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 0, 2),
+            Cursor = UiKit.HandCursor,
+            IsVisible = false,
+            RenderTransform = splashTransform,
+            RenderTransformOrigin = RelativePoint.Center,
+        };
+        _seasonalSplashBadge.PointerPressed += (_, _) => CycleSeasonalSplash();
+
+        var titleRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        titleRow.Children.Add(_seasonalIcon);
+        titleRow.Children.Add(_appTitle);
+        titleRow.Children.Add(_seasonalSplashBadge);
+
         _appTagline = UiKit.Text(Loc.T("app.tagline"), "caption", wrap: true);
         var titleStack = new StackPanel { Spacing = 2 };
-        titleStack.Children.Add(_appTitle);
+        titleStack.Children.Add(titleRow);
         titleStack.Children.Add(_appTagline);
 
-        var statusStack = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right };
+        var statusStack = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         statusStack.Children.Add(_coreStatus);
         _settingsLink = UiKit.Button("tab.settings", () => _tabs.SelectedIndex = 4, "link");
         statusStack.Children.Add(_settingsLink);
 
-        var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var headerGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Margin = new Thickness(16),
+        };
         Grid.SetColumn(titleStack, 0);
         Grid.SetColumn(statusStack, 1);
         headerGrid.Children.Add(titleStack);
         headerGrid.Children.Add(statusStack);
 
-        var header = UiKit.Card(headerGrid, pad: 16);
-        header.Margin = new Thickness(0, 0, 0, 12);
+        var headerContent = new Grid();
+        headerContent.Children.Add(_seasonalParticles);
+        headerContent.Children.Add(headerGrid);
+
+        _headerCard = UiKit.Card(headerContent, pad: 0);
+        _headerCard.ClipToBounds = true;
+        _headerCard.Margin = new Thickness(0, 0, 0, 12);
+
+        _seasonalPulseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+        _seasonalPulseTimer.Tick += (_, _) =>
+        {
+            _pulsePhase += 0.14;
+            var s = 1.0 + Math.Sin(_pulsePhase) * 0.045;
+            _seasonalSplashScale.ScaleX = s;
+            _seasonalSplashScale.ScaleY = s;
+        };
 
         _tabs.HorizontalAlignment = HorizontalAlignment.Stretch;
         _tabs.VerticalAlignment = VerticalAlignment.Stretch;
@@ -94,9 +162,9 @@ public sealed class MainWindow : Window
         };
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Margin = new Thickness(18) };
-        Grid.SetRow(header, 0);
+        Grid.SetRow(_headerCard, 0);
         Grid.SetRow(_tabs, 1);
-        root.Children.Add(header);
+        root.Children.Add(_headerCard);
         root.Children.Add(_tabs);
         Content = root;
 
@@ -106,9 +174,11 @@ public sealed class MainWindow : Window
         Loc.Changed += OnLanguageChanged;
         AppHost.UiSettingsChanged += OnUiSettingsChanged;
         AppHost.TraySettingsChanged += OnTraySettingsChanged;
+        AppHost.SeasonalSettingsChanged += OnSeasonalSettingsChanged;
         AppHost.ProfileChanged += OnProfileChanged;
         AppHost.Core.StateChanged += OnCoreStateChanged;
         AppHost.Core.UnexpectedExit += OnCoreUnexpectedExit;
+        PropertyChanged += OnWindowPropertyChanged;
         if (Application.Current is { } app)
             app.ActualThemeVariantChanged += OnThemeVariantChanged;
         ApplyTraySettings();
@@ -169,9 +239,13 @@ public sealed class MainWindow : Window
         Loc.Changed -= OnLanguageChanged;
         AppHost.UiSettingsChanged -= OnUiSettingsChanged;
         AppHost.TraySettingsChanged -= OnTraySettingsChanged;
+        AppHost.SeasonalSettingsChanged -= OnSeasonalSettingsChanged;
         AppHost.ProfileChanged -= OnProfileChanged;
         AppHost.Core.StateChanged -= OnCoreStateChanged;
         AppHost.Core.UnexpectedExit -= OnCoreUnexpectedExit;
+        PropertyChanged -= OnWindowPropertyChanged;
+        _seasonalPulseTimer.Stop();
+        _seasonalParticles.Dispose();
         CancelWatchdog();
         if (Application.Current is { } app)
             app.ActualThemeVariantChanged -= OnThemeVariantChanged;
@@ -215,6 +289,126 @@ public sealed class MainWindow : Window
             if (!_shutdownStarted)
                 ApplyTraySettings();
         });
+
+    private void OnSeasonalSettingsChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_shutdownStarted)
+                return;
+            _secretEggActive = false;
+            ApplySeasonalTheme();
+        });
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == WindowStateProperty || e.Property == IsVisibleProperty)
+            SyncSeasonalAnimation();
+    }
+
+    private void OnTitleClicked()
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastTitleTapUtc).TotalMilliseconds > 1500)
+            _titleTapCount = 0;
+        _lastTitleTapUtc = now;
+        _titleTapCount++;
+
+        if (_titleTapCount < 5)
+            return;
+
+        _titleTapCount = 0;
+        _secretEggActive = !_secretEggActive;
+        _splashIndex = Random.Shared.Next(16);
+        ApplySeasonalTheme();
+    }
+
+    private void CycleSeasonalSplash()
+    {
+        if (_activeSeason == SeasonalKind.None)
+            return;
+        _splashIndex++;
+        UpdateSeasonalSplashText();
+    }
+
+    private void ApplySeasonalTheme()
+    {
+        var kind = _secretEggActive
+            ? SeasonalKind.Secret
+            : SeasonalTheme.Resolve(DateTime.Now, AppHost.Settings.SeasonalEasterEgg);
+
+        _activeSeason = kind;
+        _seasonalIcon.Kind = kind;
+        var isDark = UiKit.IsDark;
+
+        if (kind == SeasonalKind.None)
+        {
+            _headerCard.ClearValue(Border.BackgroundProperty);
+            _headerCard.ClearValue(Border.BorderBrushProperty);
+            _seasonalSplashBadge.IsVisible = false;
+            _seasonalParticles.Configure(SeasonalKind.None, isDark);
+            _appTitle.Text = Loc.T("app.title");
+            SyncSeasonalAnimation();
+            return;
+        }
+
+        var palette = SeasonalTheme.GetPalette(kind);
+        var bgStart = Color.Parse(isDark ? palette.DarkBgStart : palette.LightBgStart);
+        var bgEnd = Color.Parse(isDark ? palette.DarkBgEnd : palette.LightBgEnd);
+        var borderColor = Color.Parse(isDark ? palette.DarkBorder : palette.LightBorder);
+        var splashColor = Color.Parse(isDark ? palette.DarkSplash : palette.LightSplash);
+
+        _headerCard.Background = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
+            GradientStops =
+            [
+                new GradientStop(bgStart, 0),
+                new GradientStop(bgEnd, 1),
+            ],
+        };
+        _headerCard.BorderBrush = new SolidColorBrush(borderColor);
+
+        _seasonalSplashText.Foreground = new SolidColorBrush(splashColor);
+        _seasonalSplashBadge.Background = new SolidColorBrush(Color.FromArgb(isDark ? (byte)56 : (byte)42, splashColor.R, splashColor.G, splashColor.B));
+        _seasonalSplashBadge.BorderBrush = new SolidColorBrush(Color.FromArgb(isDark ? (byte)110 : (byte)90, splashColor.R, splashColor.G, splashColor.B));
+        _seasonalSplashBadge.IsVisible = true;
+
+        _appTitle.Text = SeasonalTheme.FormatTitleForEasterEgg(Loc.T("app.title"), kind, _splashIndex);
+        UpdateSeasonalSplashText();
+        _seasonalParticles.Configure(kind, isDark);
+        SyncSeasonalAnimation();
+    }
+
+    private void UpdateSeasonalSplashText()
+    {
+        if (_activeSeason == SeasonalKind.None)
+            return;
+        _seasonalSplashText.Text = SeasonalTheme.PickSplash(_activeSeason, Loc.IsChinese, _splashIndex);
+        var nameKey = SeasonalTheme.NameKey(_activeSeason);
+        var tip = nameKey.Length > 0
+            ? $"{Loc.T(nameKey)} · {Loc.T("seasonal.clickHint")}"
+            : Loc.T("seasonal.clickHint");
+        ToolTip.SetTip(_seasonalSplashBadge, tip);
+        if (_activeSeason == SeasonalKind.Secret)
+            _appTitle.Text = SeasonalTheme.FormatTitleForEasterEgg(Loc.T("app.title"), _activeSeason, _splashIndex);
+    }
+
+    private void SyncSeasonalAnimation()
+    {
+        var active = !_shutdownStarted && IsVisible && WindowState != WindowState.Minimized && _activeSeason != SeasonalKind.None;
+        _seasonalParticles.SetHostActive(active);
+        if (active)
+        {
+            _seasonalPulseTimer.Start();
+        }
+        else
+        {
+            _seasonalPulseTimer.Stop();
+            _seasonalSplashScale.ScaleX = 1;
+            _seasonalSplashScale.ScaleY = 1;
+        }
+    }
 
     private void OnProfileChanged(object? sender, EventArgs e) =>
         Dispatcher.UIThread.Post(() =>
@@ -348,6 +542,7 @@ public sealed class MainWindow : Window
         _settingsLink.Content = Loc.T("tab.settings");
         Title = Loc.T("app.title");
         UpdateTitle();
+        ApplySeasonalTheme();
         _ = RefreshCoreStatusAsync();
     }
 

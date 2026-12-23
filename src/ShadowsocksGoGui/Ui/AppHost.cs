@@ -32,6 +32,7 @@ public static class AppHost
     public static event EventHandler? ProfilesChanged;
     public static event EventHandler? UiSettingsChanged;
     public static event EventHandler? TraySettingsChanged;
+    public static event EventHandler? SeasonalSettingsChanged;
     public static event EventHandler? RestartNeededChanged;
 
     public static void Initialize()
@@ -256,6 +257,8 @@ public static class AppHost
     public static void RaiseUiSettingsChanged() => UiSettingsChanged?.Invoke(null, EventArgs.Empty);
 
     public static void RaiseTraySettingsChanged() => TraySettingsChanged?.Invoke(null, EventArgs.Empty);
+
+    public static void RaiseSeasonalSettingsChanged() => SeasonalSettingsChanged?.Invoke(null, EventArgs.Empty);
 
     public static void SaveCurrent()
     {

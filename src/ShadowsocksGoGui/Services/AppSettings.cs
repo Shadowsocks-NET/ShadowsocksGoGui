@@ -27,6 +27,7 @@ public sealed class AppSettings : INotifyPropertyChanged
     public bool AutoDownloadCoreUpdates { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } }
     public string Language { get => field; set { if (SetProperty(ref field, value ?? "")) AppSettingsStore.RequestSave(); } } = "";
     public string Theme { get => field; set { if (SetProperty(ref field, value ?? "system")) AppSettingsStore.RequestSave(); } } = "system";
+    public string SeasonalEasterEgg { get => field; set { if (SetProperty(ref field, value ?? "auto")) AppSettingsStore.RequestSave(); } } = "auto";
     public string LogLevel { get => field; set { if (SetProperty(ref field, value ?? "warn")) AppSettingsStore.RequestSave(); } } = "warn";
     public int StatsRefreshSeconds { get => field; set { if (SetProperty(ref field, Math.Clamp(value, 1, 300))) AppSettingsStore.RequestSave(); } } = 5;
     public bool ShowInlineHelp { get => field; set { if (SetProperty(ref field, value)) AppSettingsStore.RequestSave(); } } = true;

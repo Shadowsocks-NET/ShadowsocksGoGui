@@ -30,6 +30,7 @@ public sealed class SettingsPage : UserControl, IDisposable
     private readonly Button _appInstall;
     private readonly ComboBox _language = new() { Classes = { "field" } };
     private readonly ComboBox _theme = new() { Classes = { "field" } };
+    private readonly ComboBox _seasonal = new() { Classes = { "field" } };
     private readonly ComboBox _logLevel = new() { Classes = { "field" } };
     private readonly ComboBox _refresh = new() { Classes = { "field" } };
     private readonly CheckBox _inlineHelp = new() { Classes = { "field" }, Content = "" };
@@ -174,6 +175,11 @@ public sealed class SettingsPage : UserControl, IDisposable
         foreach (var key in new[] { "system", "light", "dark" })
             _theme.Items.Add(new ComboBoxItem { Content = Loc.T("choice.theme." + key), Tag = key });
         SelectByTag(_theme, s.Theme);
+
+        _seasonal.Items.Clear();
+        foreach (var mode in SeasonalTheme.Modes)
+            _seasonal.Items.Add(new ComboBoxItem { Content = Loc.T("choice.seasonal." + mode), Tag = mode });
+        SelectByTag(_seasonal, string.IsNullOrWhiteSpace(s.SeasonalEasterEgg) ? SeasonalTheme.ModeAuto : s.SeasonalEasterEgg);
 
         _logLevel.Items.Clear();
         foreach (var level in new[] { "debug", "info", "warn", "error" })
@@ -523,6 +529,13 @@ public sealed class SettingsPage : UserControl, IDisposable
             AppHost.ApplyTheme();
             AppHost.RaiseUiSettingsChanged();
         };
+        _seasonal.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _seasonal.SelectedItem is not ComboBoxItem item || item.Tag is not string mode)
+                return;
+            AppHost.Settings.SeasonalEasterEgg = mode;
+            AppHost.RaiseSeasonalSettingsChanged();
+        };
         _inlineHelp.IsCheckedChanged += (_, _) =>
         {
             if (_loading)
@@ -538,6 +551,9 @@ public sealed class SettingsPage : UserControl, IDisposable
         body.Children.Add(UiKit.Caption(Loc.T("settings.languageHint")));
         body.Children.Add(UiKit.Text(Loc.T("settings.theme"), "fieldLabel"));
         body.Children.Add(_theme);
+        body.Children.Add(UiKit.Text(Loc.T("settings.seasonal"), "fieldLabel"));
+        body.Children.Add(_seasonal);
+        body.Children.Add(UiKit.Caption(Loc.T("settings.seasonalHint")));
         body.Children.Add(Line(Loc.T("settings.inlineHelp"), _inlineHelp));
         body.Children.Add(UiKit.Caption(Loc.T("settings.inlineHelpHint")));
         return UiKit.Card(body);
