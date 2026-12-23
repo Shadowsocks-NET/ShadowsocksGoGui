@@ -34,7 +34,7 @@ jobs:
           - os: macos-15-intel
             rid: osx-x64
             exe: ShadowsocksGoGui
-          - os: macos-latest
+          - os: macos-15-intel
             rid: osx-arm64
             exe: ShadowsocksGoGui
 

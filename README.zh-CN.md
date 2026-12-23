@@ -11,7 +11,7 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 
 ## v1.7.0-rc.5 更新（预发布）
 
-- **全平台 Native AOT 发布**：将 `release.yml` 全部切换为原生架构 runner（`windows-latest`、`windows-11-arm`、`ubuntu-latest`、`ubuntu-24.04-arm`、`macos-15-intel`、`macos-latest`），`win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-x64`、`osx-arm64` 六个平台统一输出 `.NET 11` Native AOT 便携包，并清理 macOS `.dSYM` 符号目录。
+- **全平台 Native AOT 发布**：将 `release.yml` 切换为对应原生系统 runner（`windows-latest`、`windows-11-arm`、`ubuntu-latest`、`ubuntu-24.04-arm`，以及 `macos-15-intel` 交叉编译 `osx-arm64` 以规避 ARM64 macOS 排队），六个平台统一输出 `.NET 11` Native AOT 便携包，并清理 macOS `.dSYM` 符号目录。
 
 ## v1.7.0-rc.4 更新（预发布）
 

@@ -8,7 +8,7 @@ The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not b
 
 ## What's new in v1.7.0-rc.5 (Pre-release)
 
-- **Native AOT across all 6 release platforms**: switched `release.yml` to native runners (`windows-latest`, `windows-11-arm`, `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15-intel`, `macos-latest`) so `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-x64`, and `osx-arm64` all ship as `.NET 11` Native AOT self-contained portable builds, and clean up macOS `.dSYM` bundles during packaging.
+- **Native AOT across all 6 release platforms**: switched `release.yml` to native OS runners (`windows-latest`, `windows-11-arm`, `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15-intel` for both `osx-x64` and `osx-arm64`) so all 6 platforms ship as `.NET 11` Native AOT self-contained portable builds, and clean up macOS `.dSYM` bundles during packaging.
 
 ## What's new in v1.7.0-rc.4 (Pre-release)
 
