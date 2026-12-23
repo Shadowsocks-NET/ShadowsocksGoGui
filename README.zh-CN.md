@@ -9,6 +9,10 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
+## v1.7.0-rc.5 更新（预发布）
+
+- **全平台 Native AOT 发布**：将 `release.yml` 全部切换为原生架构 runner（`windows-latest`、`windows-11-arm`、`ubuntu-latest`、`ubuntu-24.04-arm`、`macos-15-intel`、`macos-latest`），`win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-x64`、`osx-arm64` 六个平台统一输出 `.NET 11` Native AOT 便携包，并清理 macOS `.dSYM` 符号目录。
+
 ## v1.7.0-rc.4 更新（预发布）
 
 - **稳定版 / Beta（含 RC）双更新通道**：在 **设置 → GUI 更新** 新增 **更新通道** 下拉项。稳定版继续查询 `/releases/latest`；Beta / 预发布通道查询 `/releases?per_page=20`（跳过草稿并按 SemVer 选最高版本，包含 `rc/beta/alpha` 及同版本正式版），并在 `api.github.com` 不可达时自动回退解析 `releases.atom`。

@@ -6,6 +6,10 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.7.0-rc.5 (Pre-release)
+
+- **Native AOT across all 6 release platforms**: switched `release.yml` to native runners (`windows-latest`, `windows-11-arm`, `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15-intel`, `macos-latest`) so `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-x64`, and `osx-arm64` all ship as `.NET 11` Native AOT self-contained portable builds, and clean up macOS `.dSYM` bundles during packaging.
+
 ## What's new in v1.7.0-rc.4 (Pre-release)
 
 - **Stable & Beta/Pre-release update channels**: added an **Update channel** selector (`Stable` / `Beta / Pre-release (incl. RC)`) in Settings → GUI update. Stable continues to query `/releases/latest`; Beta queries `/releases?per_page=20` (skipping drafts, picking the highest SemVer release including pre-releases) with a `releases.atom` fallback when `api.github.com` is unreachable.
