@@ -33,10 +33,12 @@ public sealed class MainWindow : Window
     private readonly Border _seasonalSplashBadge;
     private readonly ScaleTransform _seasonalSplashScale = new(1, 1);
     private readonly DispatcherTimer _seasonalPulseTimer;
+    private readonly DispatcherTimer _seasonalDateTimer;
     private readonly Dictionary<int, Control> _pageCache = new();
     private readonly CoreCrashWatchdog _watchdog = new();
     private CancellationTokenSource? _watchdogCts;
     private SeasonalKind _activeSeason = SeasonalKind.None;
+    private DateTime _lastSeasonDate;
     private int _splashIndex;
     private int _titleTapCount;
     private DateTime _lastTitleTapUtc;
@@ -150,6 +152,18 @@ public sealed class MainWindow : Window
             _seasonalSplashScale.ScaleY = s;
         };
 
+        // Re-check once a minute so long-running/tray sessions switch themes right after midnight.
+        _seasonalDateTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+        _seasonalDateTimer.Tick += (_, _) =>
+        {
+            if (_shutdownStarted || _secretEggActive)
+                return;
+            var today = DateTime.Now.Date;
+            if (today != _lastSeasonDate)
+                ApplySeasonalTheme();
+        };
+        _seasonalDateTimer.Start();
+
         _tabs.HorizontalAlignment = HorizontalAlignment.Stretch;
         _tabs.VerticalAlignment = VerticalAlignment.Stretch;
         _tabs.SelectionChanged += (_, e) =>
@@ -247,6 +261,7 @@ public sealed class MainWindow : Window
         AppHost.Core.UnexpectedExit -= OnCoreUnexpectedExit;
         PropertyChanged -= OnWindowPropertyChanged;
         _seasonalPulseTimer.Stop();
+        _seasonalDateTimer.Stop();
         _seasonalParticles.Dispose();
         CancelWatchdog();
         if (Application.Current is { } app)
@@ -334,9 +349,11 @@ public sealed class MainWindow : Window
 
     private void ApplySeasonalTheme()
     {
+        var now = DateTime.Now;
+        _lastSeasonDate = now.Date;
         var kind = _secretEggActive
             ? SeasonalKind.Secret
-            : SeasonalTheme.Resolve(DateTime.Now, AppHost.Settings.SeasonalEasterEgg);
+            : SeasonalTheme.Resolve(now, AppHost.Settings.SeasonalEasterEgg);
 
         _activeSeason = kind;
         _seasonalIcon.Kind = kind;

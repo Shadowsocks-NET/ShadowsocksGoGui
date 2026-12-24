@@ -20,6 +20,7 @@ public sealed class SeasonalPixelIcon : Control
     {
         Width = 30;
         Height = 30;
+        IsVisible = false;
         IsHitTestVisible = false;
         RenderOptions.SetEdgeMode(this, EdgeMode.Aliased);
     }
