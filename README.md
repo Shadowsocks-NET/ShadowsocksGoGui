@@ -6,6 +6,11 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
+## What's new in v1.7.1-rc.1 (Pre-release)
+
+- **Fix inactive seasonal icon spacing**: initialized `SeasonalPixelIcon.IsVisible = false` so the header title stays flush-left with the tagline when starting on non-festival days instead of reserving a blank 30×30 icon slot.
+- **Automatic midnight theme refresh**: added a lightweight 1-minute date check in `MainWindow` so long-running / tray sessions automatically switch seasonal themes when the local clock crosses midnight (stops cleanly on exit).
+
 ## What's new in v1.7.0 🎄
 
 Happy holidays! A festive gift-wrapped release arrives just in time for Christmas — faster startup, leaner memory, Native AOT across all 6 platforms, dual update channels, and a sprinkle of Minecraft-style holiday spirit.
