@@ -9,29 +9,14 @@ GUI 以自身功能为中心：不负责构建核心，也不在运行时读取 
 下拉选项与中英双语帮助都在开发阶段内置到代码中；每个配置文件仍是一份原样的 ss-go JSON，
 未知字段会保留。
 
-## v1.7.0-rc.6 更新（预发布）
+## v1.7.0 更新 🎄
 
-- **窗口 / 任务栏 / 托盘节日像素图标同步**：抽出共享的 `SeasonalPixelArt` 像素图数据源并新增纯托管 64×64 RGBA PNG 生成器（`SeasonalIconFactory`），激活节日主题或 5 连点钻石彩蛋时，窗口图标、任务栏图标与托盘图标（及悬停提示）同步切换，关闭后自动恢复为默认 `Assets/app.png`。
+圣诞快乐！这是一份刚好赶在平安夜送达的“礼盒版”更新——启动更快、内存更低、全 6 平台 Native AOT、支持双更新通道，还塞进了一些 Minecraft 风格的节日小心思。
 
-## v1.7.0-rc.5 更新（预发布）
-
-- **全平台 Native AOT 发布**：将 `release.yml` 切换为对应原生系统 runner（`windows-latest`、`windows-11-arm`、`ubuntu-latest`、`ubuntu-24.04-arm`，以及 `macos-15-intel` 交叉编译 `osx-arm64` 以规避 ARM64 macOS 排队），六个平台统一输出 `.NET 11` Native AOT 便携包，并清理 macOS `.dSYM` 符号目录。
-
-## v1.7.0-rc.4 更新（预发布）
-
-- **稳定版 / Beta（含 RC）双更新通道**：在 **设置 → GUI 更新** 新增 **更新通道** 下拉项。稳定版继续查询 `/releases/latest`；Beta / 预发布通道查询 `/releases?per_page=20`（跳过草稿并按 SemVer 选最高版本，包含 `rc/beta/alpha` 及同版本正式版），并在 `api.github.com` 不可达时自动回退解析 `releases.atom`。
-- **SemVer 2.0 预发布比较与完整版本显示**：升级 `AppUpdateService.IsNewer` 正确比较预发布版本号（如 `1.7.0 > 1.7.0-rc.10 > 1.7.0-rc.2 > 1.6.7`，忽略 `+commit` 构建元数据），并新增 `CurrentVersionFull` 在设置页完整显示预发布版本号。
-
-## v1.7.0-rc.3 更新（预发布）
-
-- **Minecraft 风格节日彩蛋与隐藏彩蛋**：按日期自动触发圣诞节（12 月 24–26 日）、万圣节（10 月 31 日）、春节（农历除夕至元宵节）、中秋节、端午节、愚人节与元旦主题（基于 `ChineseLunisolarCalendar` 准确判定农历与闰月），包含 12×12 像素风矢量图标、轻量环境像素粒子、可点击切换的倾斜标语徽章，以及连点标题 5 次的隐藏钻石彩蛋。
-- **支持关闭与预览**：在 **设置 → 外观与语言 → 节日彩蛋（MC 风格）** 新增下拉项，可随时在自动、关闭或任意指定节日之间即时切换并持久化。
-
-## v1.7.0-rc.2 更新（预发布）
-
-- **`win-x64` 与 `linux-x64` 切换为 Native AOT**：构建与发布工作流中 `win-x64` 和 `linux-x64` 改用 `.NET 11` Native AOT（`PublishAot=true`、`OptimizationPreference=Speed`、`IlcFoldIdenticalMethodBodies=true`、`StripSymbols=true`）；其余平台（`win-arm64`、`linux-arm64`、`osx-x64`、`osx-arm64`）继续保留全裁剪单文件构建（除交叉发布的 `osx-x64` 外启用 ReadyToRun）。
-- **零反射架构与全裁剪**：关闭反射 JSON 序列化（`JsonSerializerIsReflectionEnabledByDefault=false`），开启 `IsTrimmable=true`、`TrimMode=full`、编译绑定及多项裁剪/运行时特性开关，并移除 `CommunityToolkit.Mvvm`。
-- **源生成 JSON、类型化元数据与零分配辅助**：新增 `CfgMetadata`、`AppJsonContext` 与 `HostPort`，消除配置序列化、校验与 `FormBuilder` 绑定中的运行时反射，并在日志过滤与版本解析中改用 `GeneratedRegex` 与 `SearchValues`。
+- **Minecraft 风格节日彩蛋与同步图标**：按日期自动点亮圣诞节（12 月 24–26 日，同 MC 圣诞箱子！）、万圣节、春节（除夕至元宵，基于 `ChineseLunisolarCalendar` 准确处理农历与闰月）、中秋节、端午节、愚人节与元旦主题——内置 12×12 像素风矢量图标、轻量环境像素粒子、可点击切换的倾斜标语徽章、1.5 秒内连点标题 5 次触发的隐藏钻石彩蛋，并由纯托管 `SeasonalIconFactory` 同步切换 64×64 窗口 / 任务栏 / 托盘像素图标与托盘提示（关闭后自动恢复默认 `Assets/app.png`）；也可在 **设置 → 外观与语言 → 节日彩蛋** 随时预览或关闭。
+- **稳定版 / Beta（含 RC）双更新通道**：在 **设置 → GUI 更新** 新增更新通道切换，支持 SemVer 2.0 预发布版本比较、完整预发布版本号显示（`CurrentVersionFull`）与 `releases.atom` 回退源，正式版与测试版各走各路。
+- **全平台 Native AOT 发布**：将 `release.yml` 切换为对应原生系统 runner（`windows-latest`、`windows-11-arm`、`ubuntu-latest`、`ubuntu-24.04-arm`，以及 `macos-15-intel` 交叉编译 `osx-arm64` 以规避 ARM64 macOS 排队），六个平台统一输出 `.NET 11` Native AOT 自包含便携包（`OptimizationPreference=Speed`、`IlcFoldIdenticalMethodBodies=true`、`StripSymbols=true`，并清理 macOS `.dSYM` 符号目录）。
+- **零反射架构与全裁剪**：关闭反射 JSON 序列化（`JsonSerializerIsReflectionEnabledByDefault=false`），开启 `IsTrimmable=true`、`TrimMode=full`、编译绑定及多项裁剪/运行时特性开关，引入源生成 JSON / 元数据（`AppJsonContext`、`CfgMetadata`、`HostPort`）、`GeneratedRegex` 与 `SearchValues`，并移除 `CommunityToolkit.Mvvm`。
 - **性能、安全与界面优化**：`AtomicFile` 单趟流式复制并计算 SHA-256；`CoreService` 立即检测启动早期崩溃；`SafeHttp` 增加 HTTPS→HTTP 重定向降级拦截与有界路线池；`ConfigDiff` 脱敏 ECH 密钥并构建 O(1) 祖先索引；`HomePage` 日志优化突发批量处理；统一列表项悬停/选中样式。
 - **依赖升级**：Avalonia 升级至 `12.2.2`，`System.Security.Cryptography.ProtectedData` 升级至 `11.0.1`，`Microsoft.NET.Test.Sdk` 升级至 `18.13.0`，`xunit.runner.visualstudio` 升级至 `4.0.2`。
 

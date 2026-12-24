@@ -6,30 +6,15 @@ A cross-platform desktop GUI for [shadowsocks-go](https://github.com/database641
 
 The GUI targets shadowsocks-go v1.15.x. It is a GUI-first project: it does not build the core, and it does not read ss-go source code at runtime. Every ss-go configuration field, drop-down option, and bilingual help text is embedded at development time. Each profile is still a native ss-go JSON file, and unknown fields are preserved.
 
-## What's new in v1.7.0-rc.6 (Pre-release)
+## What's new in v1.7.0 🎄
 
-- **Festive window, taskbar & tray icons**: extracted shared `SeasonalPixelArt` grids/colors and added a pure-managed 64×64 RGBA PNG encoder (`SeasonalIconFactory`) so active seasonal themes and the 5-click diamond Easter egg also update the window/taskbar icon, system tray icon, and tray tooltip — reverting cleanly to `Assets/app.png` when off.
+Happy holidays! A festive gift-wrapped release arrives just in time for Christmas — faster startup, leaner memory, Native AOT across all 6 platforms, dual update channels, and a sprinkle of Minecraft-style holiday spirit.
 
-## What's new in v1.7.0-rc.5 (Pre-release)
-
-- **Native AOT across all 6 release platforms**: switched `release.yml` to native OS runners (`windows-latest`, `windows-11-arm`, `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15-intel` for both `osx-x64` and `osx-arm64`) so all 6 platforms ship as `.NET 11` Native AOT self-contained portable builds, and clean up macOS `.dSYM` bundles during packaging.
-
-## What's new in v1.7.0-rc.4 (Pre-release)
-
-- **Stable & Beta/Pre-release update channels**: added an **Update channel** selector (`Stable` / `Beta / Pre-release (incl. RC)`) in Settings → GUI update. Stable continues to query `/releases/latest`; Beta queries `/releases?per_page=20` (skipping drafts, picking the highest SemVer release including pre-releases) with a `releases.atom` fallback when `api.github.com` is unreachable.
-- **SemVer 2.0 pre-release comparison & full version display**: upgraded `AppUpdateService.IsNewer` to compare pre-release identifiers properly (e.g., `1.7.0 > 1.7.0-rc.10 > 1.7.0-rc.2 > 1.6.7`, ignoring `+commit` build metadata) and added `CurrentVersionFull` so pre-release versions display accurately in Settings.
-
-## What's new in v1.7.0-rc.3 (Pre-release)
-
-- **Minecraft-style seasonal Easter eggs**: added date-based pixel-art header themes (`Christmas` Dec 24–26, `Halloween` Oct 31, `Spring Festival` Lunar New Year's Eve through Lantern Festival, `Mid-Autumn`, `Dragon Boat`, `April Fools`, and `New Year's Day`) with `ChineseLunisolarCalendar` support, aliased 12×12 vector pixel icons, lightweight ambient particles, clickable tilted splash badges, and a 5-click-on-title secret diamond Easter egg.
-- **Settings preview & toggle**: added **Seasonal Easter eggs (MC style)** under Settings → Appearance (`auto` / `off` / force preview any festival) with instant header updates and source-generated JSON persistence.
-
-## What's new in v1.7.0-rc.2 (Pre-release)
-
-- **Native AOT for `win-x64` & `linux-x64`**: switched `win-x64` and `linux-x64` CI/release builds to `.NET 11` Native AOT (`PublishAot=true`, `OptimizationPreference=Speed`, `IlcFoldIdenticalMethodBodies=true`, `StripSymbols=true`). Other platforms (`win-arm64`, `linux-arm64`, `osx-x64`, `osx-arm64`) stay on full-trimmed single-file builds (`ReadyToRun` enabled except cross-built `osx-x64`).
-- **Zero-reflection architecture & trimming**: disabled reflection-based JSON serialization (`JsonSerializerIsReflectionEnabledByDefault=false`), enabled `IsTrimmable=true`, `TrimMode=full`, compiled bindings, and trim/runtime feature switches, and removed `CommunityToolkit.Mvvm`.
-- **Source-generated JSON, typed metadata & span helpers**: added `CfgMetadata`, `AppJsonContext`, and `HostPort` to eliminate runtime reflection across config serialization, validation, and `FormBuilder` binding, and adopted `GeneratedRegex` and `SearchValues` across log filtering and update parsing.
-- **Performance, security & UI improvements**: single-pass SHA-256 copy hashing in `AtomicFile`, immediate startup crash detection in `CoreService`, HTTPS-to-HTTP redirect downgrade abort and bounded route pool in `SafeHttp`, ECH key redaction and O(1) ancestor lookup in `ConfigDiff`, bounded burst handling in `HomePage` logs, and shared list-item styles.
+- **Minecraft-style seasonal Easter eggs & festive icons**: date-based pixel-art header themes light up automatically on Christmas (Dec 24–26, just like MC's Christmas chests!), Halloween, Spring Festival (Lunar New Year's Eve through Lantern Festival), Mid-Autumn, Dragon Boat, April Fools, and New Year's Day — complete with 12×12 aliased pixel icons, gentle ambient particles, clickable tilted splash badges, a 5-click-on-title secret diamond egg, and synced 64×64 pixel-art window/taskbar/tray icons & tray tooltip (`SeasonalIconFactory`, reverting cleanly to `Assets/app.png` when off). Preview or turn them off anytime in **Settings → Appearance → Seasonal Easter eggs**.
+- **Stable & Beta/Pre-release update channels**: choose between **Stable** and **Beta / Pre-release (incl. RC)** right inside **Settings → GUI update**, backed by SemVer 2.0 pre-release comparison, full pre-release version display (`CurrentVersionFull`), and a `releases.atom` fallback when `api.github.com` is unreachable.
+- **Native AOT across all 6 release platforms**: switched `release.yml` to native OS runners (`windows-latest`, `windows-11-arm`, `ubuntu-latest`, `ubuntu-24.04-arm`, and `macos-15-intel` for both `osx-x64` and `osx-arm64`) so all 6 platforms ship as `.NET 11` Native AOT self-contained portable builds (`OptimizationPreference=Speed`, `IlcFoldIdenticalMethodBodies=true`, `StripSymbols=true`, and macOS `.dSYM` cleanup).
+- **Zero-reflection architecture & full trimming**: disabled reflection-based JSON serialization (`JsonSerializerIsReflectionEnabledByDefault=false`), enabled `IsTrimmable=true`, `TrimMode=full`, compiled bindings, and trim/runtime feature switches, introduced source-generated JSON/metadata (`AppJsonContext`, `CfgMetadata`, `HostPort`), `GeneratedRegex`, and `SearchValues`, and removed `CommunityToolkit.Mvvm`.
+- **Performance, security & UI improvements**: single-pass SHA-256 copy hashing in `AtomicFile`, immediate startup crash detection in `CoreService`, HTTPS→HTTP redirect downgrade blocking and bounded route pool in `SafeHttp`, ECH key redaction and O(1) ancestor lookup in `ConfigDiff`, bounded burst handling in `HomePage` logs, and shared list-item styles.
 - **Dependency upgrades**: updated Avalonia to `12.2.2`, `System.Security.Cryptography.ProtectedData` to `11.0.1`, `Microsoft.NET.Test.Sdk` to `18.13.0`, and `xunit.runner.visualstudio` to `4.0.2`.
 
 ## What's new in v1.6.7
